@@ -690,8 +690,8 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
 
     await _database.insertAppsCategories(batch);
 
+    sortCategory(categoryFound); // also for new apps, which arrive without notify
     if (shouldNotifyListeners) {
-      sortCategory(categoryFound);
       notifyListeners();
     }
   }
