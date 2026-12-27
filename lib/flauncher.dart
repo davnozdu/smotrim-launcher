@@ -99,6 +99,12 @@ class _FLauncherState extends State<FLauncher> {
                       // every app card, with its image load and animation
                       // controllers — before the first frame could be shown.
                       return CustomScrollView(
+                        // Keeps the next row built although it is off screen:
+                        // D-pad up/down only finds cards that exist. Spacers
+                        // push that row further away, so they are added on top.
+                        cacheExtent: appsService.launcherSections
+                            .whereType<LauncherSpacer>()
+                            .fold<double>(400, (sum, spacer) => sum + spacer.height),
                         slivers: _sectionSlivers(appsService.launcherSections, hotel),
                       );
                     }
@@ -115,11 +121,11 @@ class _FLauncherState extends State<FLauncher> {
     ),
   );
 
-  /// Builds the home screen as a list of slivers, one per section.
+  /// Builds the home screen as a list of slivers.
   ///
-  /// Each section is its own sliver so the viewport can skip building the ones
-  /// that are off-screen, instead of the whole home screen being materialised up
-  /// front.
+  /// A grid is a sliver of its own. Rows and spacers between two grids share one
+  /// [SliverList], which only builds those near the screen; wrapped one by one
+  /// into a [SliverToBoxAdapter] they were all built up front, off screen or not.
   List<Widget> _sectionSlivers(List<LauncherSection> sections, HotelModeService hotel) {
     final bool locked = hotel.enabled;
     // Update prompt above the categories (Row keeps its height bounded inside
@@ -135,6 +141,13 @@ class _FLauncherState extends State<FLauncher> {
     ];
     bool firstCategoryFound = false;
 
+    List<Widget> rows = [];
+    void flushRows() {
+      if (rows.isEmpty) return;
+      slivers.add(SliverList.list(children: rows));
+      rows = [];
+    }
+
     for (var section in sections) {
       // Categories and spacers are numbered by two independent autoincrement
       // tables, so `section.id` alone collides across the two kinds — which is a
@@ -144,9 +157,7 @@ class _FLauncherState extends State<FLauncher> {
 
       if (section is LauncherSpacer) {
         if (!locked) {
-          slivers.add(SliverToBoxAdapter(
-              key: sectionKey,
-              child: SizedBox(height: section.height.toDouble())));
+          rows.add(SizedBox(key: sectionKey, height: section.height.toDouble()));
         }
         continue;
       }
@@ -159,37 +170,39 @@ class _FLauncherState extends State<FLauncher> {
           : category.applications;
       if (locked && apps.isEmpty) continue;
 
-      Widget categoryWidget;
-
       // Pass isFirstSection only to the first category found
       bool isFirstSection = !firstCategoryFound;
       if (isFirstSection) firstCategoryFound = true;
 
       switch (category.type) {
         case CategoryType.row:
-          categoryWidget = CategoryRow(
-              category: category,
-              applications: apps,
-              isFirstSection: isFirstSection
-          );
+          rows.add(Padding(
+            key: sectionKey,
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: CategoryRow(
+                category: category,
+                applications: apps,
+                isFirstSection: isFirstSection
+            ),
+          ));
           break; // Added break
         case CategoryType.grid:
-          categoryWidget = AppsGrid(
-              category: category,
-              applications: apps,
-              isFirstSection: isFirstSection
-          );
+          flushRows();
+          // AppsGrid is a sliver widget, so the padding around it has to be a
+          // SliverPadding rather than a box Padding.
+          slivers.add(SliverPadding(
+            key: sectionKey,
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            sliver: AppsGrid(
+                category: category,
+                applications: apps,
+                isFirstSection: isFirstSection
+            ),
+          ));
           break; // Added break
       }
-
-      // CategoryRow and AppsGrid are sliver widgets, so the padding around them
-      // has to be a SliverPadding rather than a box Padding.
-      slivers.add(SliverPadding(
-        key: sectionKey,
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        sliver: categoryWidget,
-      ));
     }
+    flushRows();
 
     // Action buttons (subscription / installers / store) are hidden in hotel
     // mode — a guest must not install or change anything.
@@ -229,17 +242,8 @@ class _FLauncherState extends State<FLauncher> {
   Widget _wallpaper(BuildContext context, WallpaperService wallpaperService) {
     if (wallpaperService.wallpaper != null) {
       final size = MediaQuery.sizeOf(context);
-      final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
-      // Decode at screen resolution. A full-size photo picked from the gallery
-      // could otherwise occupy most of the image cache on its own and keep
-      // evicting the app banners, which showed up as stutter while scrolling.
       return Image(
-        image: ResizeImage(
-          wallpaperService.wallpaper!,
-          width: (size.width * devicePixelRatio).round(),
-          height: (size.height * devicePixelRatio).round(),
-          policy: ResizeImagePolicy.fit,
-        ),
+        image: wallpaperService.wallpaper!, // Already sized for the screen.
         key: Key("background_${wallpaperService.version}"),
         fit: BoxFit.cover,
         height: size.height,

@@ -22,6 +22,7 @@ import 'package:flauncher/actions.dart';
 import 'package:flauncher/app_image_type.dart';
 import 'package:flauncher/providers/apps_service.dart';
 import 'package:flauncher/providers/hotel_mode_service.dart';
+import 'package:flauncher/providers/launcher_state.dart';
 import 'package:flauncher/providers/settings_service.dart';
 import 'package:flauncher/widgets/application_info_panel.dart';
 import 'package:flauncher/widgets/focus_keyboard_listener.dart';
@@ -35,6 +36,7 @@ import '../models/app.dart';
 import '../models/category.dart';
 
 const _validationKeys = [LogicalKeyboardKey.select, LogicalKeyboardKey.enter, LogicalKeyboardKey.gameButtonA];
+const _cancelKeys = [LogicalKeyboardKey.escape, LogicalKeyboardKey.goBack, LogicalKeyboardKey.gameButtonB];
 
 class AppCard extends StatefulWidget
 {
@@ -43,6 +45,7 @@ class AppCard extends StatefulWidget
   final bool autofocus;
   final void Function(AxisDirection) onMove;
   final VoidCallback onMoveEnd;
+  final VoidCallback? onMoveCancel;
   final bool handleUpNavigationToSettings;
   final bool isFirstInRow;
   final bool isLastInRow;
@@ -54,6 +57,7 @@ class AppCard extends StatefulWidget
     required this.autofocus,
     required this.onMove,
     required this.onMoveEnd,
+    this.onMoveCancel,
     this.handleUpNavigationToSettings = false,
     this.isFirstInRow = false,
     this.isLastInRow = false,
@@ -127,7 +131,7 @@ class _AppCardState extends State<AppCard> with SingleTickerProviderStateMixin {
     }
 
     appsService.clearPendingReorderFocusPackage();
-    _focusNode.requestFocus();
+    if (!_focusNode.hasFocus) _focusNode.requestFocus();
 
     if (!_moving) {
       setState(() {
@@ -640,10 +644,16 @@ class _AppCardState extends State<AppCard> with SingleTickerProviderStateMixin {
       } else if (key == LogicalKeyboardKey.arrowDown) {
 
         widget.onMove(AxisDirection.down);
-      } else if (_validationKeys.contains(key) || key == LogicalKeyboardKey.escape) {
+      } else if (_validationKeys.contains(key)) {
 
         setState(() => _moving = false);
         widget.onMoveEnd();
+      } else if (_cancelKeys.contains(key)) {
+
+        setState(() => _moving = false);
+        widget.onMoveCancel?.call();
+        // The same key press must not also trigger the home screen's Back action.
+        context.read<LauncherState>().suppressBackNavigation();
       } else {
         return KeyEventResult.ignored;
       }
@@ -652,15 +662,14 @@ class _AppCardState extends State<AppCard> with SingleTickerProviderStateMixin {
     } else if (_validationKeys.contains(key)) {
       if (!_clicked) {
         setState(() => _clicked = true);
-        Future.delayed(const Duration(milliseconds: 150), () {
-          if (!mounted) return;
-          context.read<AppsService>().launchApp(widget.application);
-          // Reset after a short delay so it looks normal when user returns
-          Future.delayed(const Duration(milliseconds: 500), () {
-            if (mounted) {
-              setState(() => _clicked = false);
-            }
-          });
+        // Straight away: the press animation plays while the app is starting,
+        // instead of holding the start back.
+        context.read<AppsService>().launchApp(widget.application);
+        // Reset after a short delay so it looks normal when user returns
+        Future.delayed(const Duration(milliseconds: 650), () {
+          if (mounted) {
+            setState(() => _clicked = false);
+          }
         });
       }
       return KeyEventResult.handled;

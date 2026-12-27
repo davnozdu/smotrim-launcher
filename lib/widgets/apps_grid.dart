@@ -74,8 +74,9 @@ class AppsGrid extends StatelessWidget
                 handleUpNavigationToSettings: isFirstSection && index < category.columnsCount,
                 isFirstInRow: isFirstInRow,
                 isLastInRow: isLastInRow,
-                onMove: (direction) => _onMove(context, direction, index),
-                onMoveEnd: () => _saveOrder(context)
+                onMove: (direction) => _onMove(context, direction, applications[index]),
+                onMoveEnd: () => _saveOrder(context),
+                onMoveCancel: () => _cancelOrder(context),
               );
             }
           )
@@ -117,7 +118,13 @@ class AppsGrid extends StatelessWidget
     return index >= 0 ? index : null;
   }
 
-  void _onMove(BuildContext context, AxisDirection direction, int index) {
+  void _onMove(BuildContext context, AxisDirection direction, App movingApp) {
+    // Looked up now, not taken from the last build: with quick key presses the
+    // card may have moved since, and the wrong app would be shifted.
+    final index = applications
+        .indexWhere((app) => app.packageName == movingApp.packageName);
+    if (index == -1) return;
+
     final currentRow = (index / category.columnsCount).floor();
     final totalRows = ((applications.length - 1) / category.columnsCount).floor();
 
@@ -148,18 +155,20 @@ class AppsGrid extends StatelessWidget
     }
     if (newIndex != null) {
       final appsService = context.read<AppsService>();
-      final movingApp = applications[index];
-      
-      appsService.reorderApplication(category, index, newIndex);
-      
-      // Set pending focus so the app at the new position will request focus
+      // Set pending focus so the app at the new position will request focus.
+      // Before the move: that one already notifies, and rebuilds the cards.
       appsService.setPendingReorderFocus(movingApp.packageName, category.id);
+      appsService.reorderApplication(category, index, newIndex);
     }
   }
 
   void _saveOrder(BuildContext context) {
     final appsService = context.read<AppsService>();
     appsService.saveApplicationOrderInCategory(category);
+  }
+
+  void _cancelOrder(BuildContext context) {
+    context.read<AppsService>().cancelReorderApplication(category);
   }
 
   SliverGridDelegate _buildSliverGridDelegate() => SliverGridDelegateWithFixedCrossAxisCount(

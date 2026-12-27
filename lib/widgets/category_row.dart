@@ -26,9 +26,9 @@ import '../models/app.dart';
 import '../models/category.dart';
 import '../providers/settings_service.dart';
 
-/// A row category, rendered as a sliver so the home screen can build it lazily.
-/// The row itself is a horizontal [ListView], which is already lazy along its
-/// own axis.
+/// A row category: a title above a horizontal [ListView], which is lazy along
+/// its own axis. A plain box, so that the home screen can put several of them
+/// into one lazy list; as slivers of their own they were all built up front.
 class CategoryRow extends StatelessWidget
 {
   final Category category;
@@ -69,8 +69,9 @@ class CategoryRow extends StatelessWidget
                   handleUpNavigationToSettings: isFirstSection,
                   isFirstInRow: index == 0,
                   isLastInRow: index == applications.length - 1,
-                  onMove: (direction) => _onMove(context, direction, index),
-                  onMoveEnd: () => _onMoveEnd(context)
+                  onMove: (direction) => _onMove(context, direction, applications[index]),
+                  onMoveEnd: () => _onMoveEnd(context),
+                  onMoveCancel: () => _onMoveCancel(context),
                 )
             )
           )
@@ -78,29 +79,29 @@ class CategoryRow extends StatelessWidget
       );
     }
 
-    return SliverMainAxisGroup(
-      slivers: [
-        SliverToBoxAdapter(
-          child: Selector<SettingsService, bool>(
-            selector: (context, service) => service.showCategoryTitles,
-            builder: (context, showCategoriesTitle, _) {
-              if (showCategoriesTitle) {
-                return Padding(
-                  padding: const EdgeInsets.only(left: 16, bottom: 8),
-                  child: Text(localizedCategoryName(context, category.name),
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleLarge!
-                        .copyWith(shadows: [const Shadow(color: Colors.black54, offset: Offset(1, 1), blurRadius: 8)])
-                  ),
-                );
-              }
-
-              return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Selector<SettingsService, bool>(
+          selector: (context, service) => service.showCategoryTitles,
+          builder: (context, showCategoriesTitle, _) {
+            if (showCategoriesTitle) {
+              return Padding(
+                padding: const EdgeInsets.only(left: 16, bottom: 8),
+                child: Text(localizedCategoryName(context, category.name),
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleLarge!
+                      .copyWith(shadows: [const Shadow(color: Colors.black54, offset: Offset(1, 1), blurRadius: 8)])
+                ),
+              );
             }
-          ),
+
+            return const SizedBox.shrink();
+          }
         ),
-        SliverToBoxAdapter(child: categoryContent)
+        categoryContent
       ],
     );
   }
@@ -113,7 +114,13 @@ class CategoryRow extends StatelessWidget
     return index >= 0 ? index : null;
   }
 
-  void _onMove(BuildContext context, AxisDirection direction, int index) {
+  void _onMove(BuildContext context, AxisDirection direction, App movingApp) {
+    // Looked up now, not taken from the last build: with quick key presses the
+    // card may have moved since, and the wrong app would be shifted.
+    final index = applications
+        .indexWhere((app) => app.packageName == movingApp.packageName);
+    if (index == -1) return;
+
     int newIndex = 0;
 
     if (direction == AxisDirection.right && index < applications.length - 1) {
@@ -126,15 +133,18 @@ class CategoryRow extends StatelessWidget
     }
 
     final appsService = context.read<AppsService>();
-    final movingApp = applications[index];
-    appsService.reorderApplication(category, index, newIndex);
-    
-    // Set pending focus so the app at the new position will request focus
+    // Set pending focus so the app at the new position will request focus.
+    // Before the move: that one already notifies, and rebuilds the cards.
     appsService.setPendingReorderFocus(movingApp.packageName, category.id);
+    appsService.reorderApplication(category, index, newIndex);
   }
 
   void _onMoveEnd(BuildContext context) {
     final appsService = context.read<AppsService>();
     appsService.saveApplicationOrderInCategory(category);
+  }
+
+  void _onMoveCancel(BuildContext context) {
+    context.read<AppsService>().cancelReorderApplication(category);
   }
 }

@@ -21,6 +21,13 @@ import 'package:flutter/services.dart';
 
 const longPressableKeys = [LogicalKeyboardKey.select, LogicalKeyboardKey.enter, LogicalKeyboardKey.gameButtonA];
 
+const _arrowKeys = [
+  LogicalKeyboardKey.arrowLeft,
+  LogicalKeyboardKey.arrowRight,
+  LogicalKeyboardKey.arrowUp,
+  LogicalKeyboardKey.arrowDown,
+];
+
 class FocusKeyboardListener extends StatefulWidget {
   final WidgetBuilder builder;
   final KeyEventResult Function(LogicalKeyboardKey)? onPressed;
@@ -38,7 +45,20 @@ class FocusKeyboardListener extends StatefulWidget {
 }
 
 class _FocusKeyboardListenerState extends State<FocusKeyboardListener> {
+  // Slowest pace at which a held arrow key is allowed to move. Android repeats a
+  // held key about every 50 ms; a slow box cannot draw a move that fast, so the
+  // rest piled up and focus kept running after the key was released.
+  static const Duration _arrowRepeatInterval = Duration(milliseconds: 90);
+
+  // Shared by all cards: every accepted repeat moves focus to another card, so a
+  // per-card time would never hold anything back.
+  static DateTime? _lastArrowRepeat;
+
   int? _keyDownAt;
+
+  // Keys whose press was consumed here, so that their release is too. Otherwise
+  // Android sees the release of Back alone and still goes back.
+  final Set<LogicalKeyboardKey> _handledKeys = {};
 
   @override
   Widget build(BuildContext context) => Focus(
@@ -48,6 +68,27 @@ class _FocusKeyboardListenerState extends State<FocusKeyboardListener> {
       );
 
   KeyEventResult _handleKey(BuildContext context, KeyEvent keyEvent) {
+    final key = keyEvent.logicalKey;
+
+    if (keyEvent is KeyRepeatEvent && _arrowKeys.contains(key)) {
+      final now = DateTime.now();
+      final last = _lastArrowRepeat;
+      if (last != null && now.difference(last).abs() < _arrowRepeatInterval) {
+        return KeyEventResult.handled;
+      }
+      _lastArrowRepeat = now;
+    }
+
+    if (longPressableKeys.contains(key)) {
+      // A held OK key keeps repeating after the long press fired (or after focus
+      // moved here mid-press). Only a fresh press may start a long press, or the
+      // next ordinary OK would open the menu instead of the app.
+      if (keyEvent is KeyRepeatEvent && _keyDownAt == null) {
+        return KeyEventResult.handled;
+      }
+      if (keyEvent is KeyDownEvent) _keyDownAt = null;
+    }
+
     switch (keyEvent.runtimeType) {
       case KeyDownEvent:
       case KeyRepeatEvent:
@@ -61,7 +102,9 @@ class _FocusKeyboardListenerState extends State<FocusKeyboardListener> {
 
   KeyEventResult _keyDownEvent(BuildContext context, LogicalKeyboardKey key) {
     if (!longPressableKeys.contains(key)) {
-      return widget.onPressed?.call(key) ?? KeyEventResult.ignored;
+      final result = widget.onPressed?.call(key) ?? KeyEventResult.ignored;
+      if (result == KeyEventResult.handled) _handledKeys.add(key);
+      return result;
     }
     if (_keyDownAt == null) {
       _keyDownAt = DateTime.now().millisecondsSinceEpoch;
@@ -74,6 +117,7 @@ class _FocusKeyboardListenerState extends State<FocusKeyboardListener> {
   }
 
   KeyEventResult _keyUpEvent(BuildContext context, LogicalKeyboardKey key) {
+    if (_handledKeys.remove(key)) return KeyEventResult.handled;
     if (_keyDownAt != null) {
       _keyDownAt = null;
       return widget.onPressed?.call(key) ?? KeyEventResult.ignored;
