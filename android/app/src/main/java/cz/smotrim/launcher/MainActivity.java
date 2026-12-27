@@ -118,6 +118,7 @@ public class MainActivity extends FlutterActivity {
         new MethodChannel(messenger, METHOD_CHANNEL).setMethodCallHandler((call, result) -> {
             switch (call.method) {
                 case "getApplications" -> result.success(getApplications());
+                case "getUninstalledPackages" -> result.success(getUninstalledPackages(call.arguments()));
                 case "getApplicationBanner" -> result.success(getApplicationBanner(call.arguments()));
                 case "getApplicationIcon" -> result.success(getApplicationIcon(call.arguments()));
                 case "launchActivityFromAction" -> result.success(launchActivityFromAction(call.arguments()));
@@ -378,10 +379,29 @@ public class MainActivity extends FlutterActivity {
         return applications;
     }
 
+    /**
+     * The given packages that PackageManager does not know. Unlike an app list
+     * query, this does not depend on activities resolving.
+     */
+    private List<String> getUninstalledPackages(List<String> packageNames) {
+        PackageManager packageManager = getPackageManager();
+        List<String> uninstalled = new ArrayList<>();
+        for (String packageName : packageNames) {
+            try {
+                packageManager.getPackageInfo(packageName, 0);
+            } catch (PackageManager.NameNotFoundException e) {
+                uninstalled.add(packageName);
+            }
+        }
+        return uninstalled;
+    }
+
     public Map<String, Serializable> getApplication(String packageName) {
         Map<String, Serializable> map = new java.util.HashMap<>();
         PackageManager packageManager = getPackageManager();
         Intent intent = packageManager.getLeanbackLaunchIntentForPackage(packageName);
+        // Same meaning as in getApplications: no TV start screen.
+        boolean sideloaded = intent == null;
 
         if (intent == null) {
             intent = packageManager.getLaunchIntentForPackage(packageName);
@@ -391,7 +411,7 @@ public class MainActivity extends FlutterActivity {
             ActivityInfo activityInfo = intent.resolveActivityInfo(getPackageManager(), 0);
 
             if (activityInfo != null) {
-                map = buildAppMap(activityInfo, false, null);
+                map = buildAppMap(activityInfo, sideloaded, null);
             }
         }
 

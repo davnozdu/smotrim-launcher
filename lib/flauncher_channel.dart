@@ -94,6 +94,19 @@ class FLauncherChannel {
     return applications!;
   }
 
+  /// The given packages that are no longer installed. Empty on error, so that a
+  /// failure never deletes anything.
+  Future<List<String>> getUninstalledPackages(List<String> packageNames) async {
+    try {
+      return await _methodChannel.invokeListMethod<String>(
+              "getUninstalledPackages", packageNames) ??
+          const [];
+    } catch (e) {
+      debugPrint("getUninstalledPackages failed: $e");
+      return const [];
+    }
+  }
+
   Future<Uint8List> getApplicationBanner(String packageName) =>
       _heavy<Uint8List>("getApplicationBanner", packageName);
 

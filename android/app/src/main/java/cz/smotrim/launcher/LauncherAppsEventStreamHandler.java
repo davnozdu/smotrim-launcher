@@ -130,7 +130,9 @@ public class LauncherAppsEventStreamHandler implements EventChannel.StreamHandle
         public void onPackageChanged(String packageName, UserHandle user) {
             emitResolved(() -> {
                 _activity.artworkCache().invalidate(packageName);
-                return singleAppEvent("PACKAGE_CHANGED", packageName);
+                Map<String, Object> event = singleAppEvent("PACKAGE_CHANGED", packageName);
+                // No start screen left, usually because the app was disabled.
+                return event != null ? event : disabledEvent(packageName);
             });
         }
 
@@ -141,6 +143,13 @@ public class LauncherAppsEventStreamHandler implements EventChannel.StreamHandle
             Map<String, Object> event = new java.util.HashMap<>();
             event.put("action", action);
             event.put("activityInfo", application);
+            return event;
+        }
+
+        private Map<String, Object> disabledEvent(String packageName) {
+            Map<String, Object> event = new java.util.HashMap<>();
+            event.put("action", "PACKAGE_DISABLED");
+            event.put("packageName", packageName);
             return event;
         }
 
@@ -169,6 +178,11 @@ public class LauncherAppsEventStreamHandler implements EventChannel.StreamHandle
 
         @Override
         public void onPackagesUnavailable(String[] packageNames, UserHandle user, boolean replacing) {
+            // When replacing, onPackagesAvailable follows.
+            if (replacing) return;
+            for (String name : packageNames) {
+                emitResolved(() -> disabledEvent(name));
+            }
         }
     }
 

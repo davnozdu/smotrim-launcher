@@ -84,6 +84,23 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
   bool _disposed = false;
   StreamSubscription? _appsChangedSubscription;
 
+  /// Package events are handled strictly one after another. Handling one awaits
+  /// the database, so two in quick succession (ADDED then CHANGED, which is what
+  /// an install sends) used to interleave and could leave a category holding an
+  /// App object the service no longer knew about.
+  Future<void> _appsChangedQueue = Future<void>.value();
+
+  /// Apps in the database that the last app query did not report.
+  Set<String> _missingPackageNames = {};
+  Timer? _missingAppsRetryTimer;
+
+  /// When to query again while known apps are missing (a partial list right
+  /// after boot).
+  static const List<Duration> _missingAppsRetryDelays = [
+    Duration(seconds: 30),
+    Duration(minutes: 2),
+  ];
+
   List<LauncherSection> _launcherSections = List.empty(growable: true);
   Map<String, App> _applications = Map();
   final _LruCache<String, Uint8List> _iconCache = _LruCache(_iconCacheSize);
@@ -111,22 +128,37 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Swaps a freshly reported [newApp] in for [existing], carrying over the
   /// user's state: hidden flag, category placement and last launch.
-  void _replaceApp(App existing, App newApp) {
+  ///
+  /// Pass [categoriesToSort] when updating many apps: touched categories are
+  /// collected there for the caller to sort once, instead of once per app.
+  void _replaceApp(App existing, App newApp, {Set<Category>? categoriesToSort}) {
     newApp.hidden = existing.hidden;
     // Dropped before, so a "recently used" row forgot the app on every update.
     newApp.lastLaunchedAt = existing.lastLaunchedAt;
     newApp.categoryOrders = Map.from(existing.categoryOrders);
+    // Set only for system Settings; a package event does not carry it.
+    newApp.action ??= existing.action;
     for (final categoryId in newApp.categoryOrders.keys) {
       final category = _categoriesById[categoryId];
       if (category == null) continue;
-      final index = category.applications.indexOf(existing);
-      if (index != -1) {
-        category.applications[index] = newApp;
-      } else if (!newApp.hidden) {
+      // By package name, not identity: the category may hold another instance.
+      final index = category.applications
+          .indexWhere((app) => app.packageName == newApp.packageName);
+      if (newApp.hidden) {
         // A hidden app is absent from its categories on purpose. Adding it
         // back unconditionally made it reappear on the home screen every time
         // it was updated.
+        if (index != -1) category.applications.removeAt(index);
+        continue;
+      }
+      if (index != -1) {
+        category.applications[index] = newApp;
+      } else {
         category.applications.add(newApp);
+      }
+      if (categoriesToSort != null) {
+        categoriesToSort.add(category);
+      } else {
         sortCategory(category);
       }
     }
@@ -206,6 +238,7 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _disposed = true;
     _appsChangedSubscription?.cancel();
+    _missingAppsRetryTimer?.cancel();
     _iconCache.clear();
     _bannerCache.clear();
     _noBanner.clear();
@@ -238,84 +271,161 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
       debugPrintStack(stackTrace: stackTrace);
     }
 
-    _appsChangedSubscription =
-        _fLauncherChannel.addAppsChangedListener((event) async {
-      if (_disposed) return;
-      _invalidateApplicationsCache();
-      String? changedPackageName;
-      if (event.containsKey('packageName')) {
-        changedPackageName = event['packageName'];
-      } else if (event.containsKey('activityInfo')) {
-        changedPackageName = event['activityInfo']['packageName'];
-      }
-
-      if (changedPackageName != null) {
-        _invalidateArtwork(changedPackageName);
-      }
-
-      switch (event["action"]) {
-        case "PACKAGE_ADDED":
-        case "PACKAGE_CHANGED":
-          Map<dynamic, dynamic> applicationInfo = event['activityInfo'];
-          await _database.persistApps([_buildAppCompanion(applicationInfo)]);
-
-          App newApp = App.fromSystem(applicationInfo);
-          App? existingApp = _applications[newApp.packageName];
-
-          if (existingApp != null) {
-            _replaceApp(existingApp, newApp);
-          } else {
-            _applications[newApp.packageName] = newApp;
-            final targetCategory =
-                _findTargetCategoryForNewApp(newApp.sideloaded);
-            if (targetCategory != null) {
-              await addToCategory(newApp, targetCategory,
-                  shouldNotifyListeners: false);
-            }
-          }
-          break;
-        case "PACKAGES_AVAILABLE":
-          List<dynamic> applicationsInfo = event["activitiesInfo"];
-          await _database
-              .persistApps((applicationsInfo).map(_buildAppCompanion));
-
-          for (Map<dynamic, dynamic> applicationInfo in applicationsInfo) {
-            App newApp = App.fromSystem(applicationInfo);
-            App? existingApp = _applications[newApp.packageName];
-
-            if (existingApp != null) {
-              _replaceApp(existingApp, newApp);
-            } else {
-              _applications[newApp.packageName] = newApp;
-            }
-            _invalidateArtwork(newApp.packageName);
-          }
-          break;
-        case "PACKAGE_REMOVED":
-          String packageName = event['packageName'];
-          await _database.deleteApps([packageName]);
-
-          _invalidateArtwork(packageName);
-          _bannerVersions.remove(packageName);
-
-          App? application = _applications.remove(packageName);
-
-          if (application != null) {
-            for (int categoryId in application.categoryOrders.keys) {
-              final category = _categoriesById[categoryId];
-              if (category != null) {
-                category.applications.remove(application);
-              }
-            }
-          }
-          break;
-      }
-
-      notifyListeners();
-    });
+    _appsChangedSubscription = _fLauncherChannel.addAppsChangedListener(
+        (event) => _enqueue(() => _handleAppsChanged(event)));
 
     _initialized = true;
     notifyListeners();
+
+    _scheduleMissingAppsRetry(0);
+  }
+
+  /// Runs [action] once every package change queued before it has finished.
+  Future<void> _enqueue(Future<void> Function() action) =>
+      _appsChangedQueue = _appsChangedQueue.then((_) async {
+        if (_disposed) return;
+        try {
+          await action();
+        } catch (e, stackTrace) {
+          // One bad event must not stop the ones queued behind it.
+          debugPrint("AppsService: handling a package change failed: $e");
+          debugPrintStack(stackTrace: stackTrace);
+        }
+      });
+
+  Future<void> _handleAppsChanged(Map<dynamic, dynamic> event) async {
+    String? changedPackageName;
+    if (event.containsKey('packageName')) {
+      changedPackageName = event['packageName'];
+    } else if (event.containsKey('activityInfo')) {
+      changedPackageName = event['activityInfo']['packageName'];
+    }
+
+    if (changedPackageName != null) {
+      _invalidateArtwork(changedPackageName);
+    }
+
+    switch (event["action"]) {
+      case "PACKAGE_ADDED":
+      case "PACKAGE_CHANGED":
+        Map<dynamic, dynamic> applicationInfo = event['activityInfo'];
+        App newApp = App.fromSystem(applicationInfo);
+        App? existingApp = _applications[newApp.packageName] ??
+            (await _savedApps([newApp.packageName]))[newApp.packageName];
+        await _database.persistApps([_buildAppCompanion(applicationInfo)]);
+
+        if (existingApp != null) {
+          _replaceApp(existingApp, newApp);
+        } else {
+          _applications[newApp.packageName] = newApp;
+          final targetCategory =
+              _findTargetCategoryForNewApp(newApp.sideloaded);
+          if (targetCategory != null) {
+            await addToCategory(newApp, targetCategory,
+                shouldNotifyListeners: false);
+          }
+        }
+        _missingPackageNames.remove(newApp.packageName);
+        break;
+      case "PACKAGES_AVAILABLE":
+        List<dynamic> applicationsInfo = event["activitiesInfo"];
+        final Map<String, App> savedApps = await _savedApps(applicationsInfo
+            .map((applicationInfo) => applicationInfo['packageName'] as String));
+        await _database
+            .persistApps((applicationsInfo).map(_buildAppCompanion));
+
+        final Set<Category> categoriesToSort = {};
+        for (Map<dynamic, dynamic> applicationInfo in applicationsInfo) {
+          App newApp = App.fromSystem(applicationInfo);
+          App? existingApp =
+              _applications[newApp.packageName] ?? savedApps[newApp.packageName];
+
+          if (existingApp != null) {
+            _replaceApp(existingApp, newApp, categoriesToSort: categoriesToSort);
+          } else {
+            _applications[newApp.packageName] = newApp;
+          }
+          _missingPackageNames.remove(newApp.packageName);
+          _invalidateArtwork(newApp.packageName);
+        }
+        categoriesToSort.forEach(sortCategory);
+        break;
+      case "PACKAGE_DISABLED":
+        // The database rows stay, so the app returns to its sections when it is
+        // enabled again. Apps launched by an action (system Settings) have no
+        // start screen of their own.
+        final App? disabled = _applications[event['packageName']];
+        if (disabled == null || disabled.action != null) return;
+        _applications.remove(disabled.packageName);
+        _removeFromCategories(disabled);
+        break;
+      case "PACKAGE_REMOVED":
+        String packageName = event['packageName'];
+        await _database.deleteApps([packageName]);
+        _missingPackageNames.remove(packageName);
+        _bannerVersions.remove(packageName);
+
+        App? application = _applications.remove(packageName);
+        if (application != null) _removeFromCategories(application);
+        break;
+    }
+
+    // Last, not first: the awaits above let a build re-create the memoised list
+    // from the state before this event.
+    _invalidateApplicationsCache();
+    notifyListeners();
+  }
+
+  void _removeFromCategories(App application) {
+    for (final categoryId in application.categoryOrders.keys) {
+      _categoriesById[categoryId]
+          ?.applications
+          .removeWhere((app) => app.packageName == application.packageName);
+    }
+  }
+
+  /// Saved copies, with their saved sections, of the given apps that are not in
+  /// memory but are in the database. Used when apps missing from the last app
+  /// query come back.
+  Future<Map<String, App>> _savedApps(Iterable<String> packageNames) async {
+    final Set<String> wanted =
+        packageNames.where((pkg) => !_applications.containsKey(pkg)).toSet();
+    if (wanted.isEmpty) return {};
+    final Map<String, App> saved = {
+      for (final App app in await _database.getApplications())
+        if (wanted.contains(app.packageName)) app.packageName: app
+    };
+    if (saved.isEmpty) return saved;
+    for (final AppCategory appCategory in await _database.getAppsCategories()) {
+      saved[appCategory.appPackageName]
+          ?.categoryOrders[appCategory.categoryId] = appCategory.order;
+    }
+    return saved;
+  }
+
+  void _scheduleMissingAppsRetry(int attempt) {
+    if (_disposed || _missingPackageNames.isEmpty) return;
+    if (attempt >= _missingAppsRetryDelays.length) {
+      _enqueue(_deleteUninstalledMissingApps);
+      return;
+    }
+    _missingAppsRetryTimer = Timer(_missingAppsRetryDelays[attempt], () async {
+      await _enqueue(_refreshState);
+      _scheduleMissingAppsRetry(attempt + 1);
+    });
+  }
+
+  /// Deletes the apps still missing after the retries that PackageManager
+  /// confirms are not installed (uninstalled while the launcher was not
+  /// running). The rest keep their sections.
+  Future<void> _deleteUninstalledMissingApps() async {
+    final List<String> uninstalled = await _fLauncherChannel
+        .getUninstalledPackages(_missingPackageNames.toList());
+    debugPrint('AppsService: still missing $_missingPackageNames, '
+        'uninstalled $uninstalled');
+    if (uninstalled.isEmpty) return;
+    await _database.deleteApps(uninstalled);
+    _missingPackageNames.removeAll(uninstalled);
   }
 
   // There is deliberately no startup icon pre-cache any more.
@@ -390,10 +500,10 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _refreshState({bool shouldNotifyListeners = true}) async {
-    Future<List<AppCategory>> appsCategoriesFuture =
-        _database.getAppsCategories();
-    Future<List<Category>> categoriesFuture = _database.getCategories();
-    Future<List<LauncherSpacer>> spacersFuture = _database.getLauncherSpacers();
+    // What the launcher knew before this query: telling a new app from a known
+    // one that is in no section depends on it. Asking now also opens the
+    // database while the platform is still collecting the app list.
+    final Future<List<App>> knownAppsFuture = _database.getApplications();
     List<Map<dynamic, dynamic>> appsFromSystem =
         await _fLauncherChannel.getApplications();
     Iterable<MapEntry<String, (Map, AppsCompanion)>> appEntries =
@@ -403,6 +513,21 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
     Map<String, (Map, AppsCompanion)> appsFromSystemByPackageName =
         Map.fromEntries(appEntries);
 
+    final Set<String> knownPackageNames = (await knownAppsFuture)
+        .map((application) => application.packageName)
+        .toSet();
+
+    // Known apps missing from this query keep their rows and sections. Right
+    // after boot some TVs report only part of the installed apps; uninstalls are
+    // deleted by the PACKAGE_REMOVED event instead.
+    _missingPackageNames = knownPackageNames
+        .where((pkg) => !appsFromSystemByPackageName.containsKey(pkg))
+        .toSet();
+    if (_missingPackageNames.isNotEmpty) {
+      debugPrint(
+          'AppsService: app query missed known apps $_missingPackageNames');
+    }
+
     await _database.transaction(() async {
       await _database.persistApps(
           appsFromSystemByPackageName.values.map((record) => record.$2));
@@ -411,7 +536,15 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
     // Read the apps back only after persisting, so the rows reflect what the
     // system just reported. (This query used to be issued twice: once before
     // the write — whose result was silently discarded — and once after.)
+    //
+    // The sections are read here too, not before the app query: this also runs
+    // later on (see _scheduleMissingAppsRetry), and whatever the user rearranged
+    // while the platform was answering would be lost from the screen.
     Future<List<App>> appsFromDatabaseFuture = _database.getApplications();
+    Future<List<AppCategory>> appsCategoriesFuture =
+        _database.getAppsCategories();
+    Future<List<Category>> categoriesFuture = _database.getCategories();
+    Future<List<LauncherSpacer>> spacersFuture = _database.getLauncherSpacers();
 
     await Future.wait([
       appsFromDatabaseFuture,
@@ -447,6 +580,8 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
 
+    final List<App> newApps = [];
+
     for (App application in _applications.values) {
       Map? applicationFromSystem =
           appsFromSystemByPackageName[application.packageName]?.$1;
@@ -460,21 +595,34 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
 
-      if (appsCategories.isNotEmpty) {
-        List<AppCategory>? currentApplicationCategories =
-            appsCategoriesByPackage[application.packageName];
+      List<AppCategory>? currentApplicationCategories =
+          appsCategoriesByPackage[application.packageName];
 
-        if (currentApplicationCategories != null) {
-          for (AppCategory appCategory in currentApplicationCategories) {
-            final category = _categoriesById[appCategory.categoryId];
-            if (category != null) {
-              application.categoryOrders[category.id] = appCategory.order;
-              if (!application.hidden) {
-                category.applications.add(application);
-              }
+      if (currentApplicationCategories != null) {
+        for (AppCategory appCategory in currentApplicationCategories) {
+          final category = _categoriesById[appCategory.categoryId];
+          if (category != null) {
+            application.categoryOrders[category.id] = appCategory.order;
+            if (!application.hidden) {
+              category.applications.add(application);
             }
           }
         }
+      } else if (!knownPackageNames.contains(application.packageName)) {
+        // Installed while the launcher was not running. A known app without
+        // sections was taken out of them by the user, so that one stays out.
+        newApps.add(application);
+      }
+    }
+
+    // On the very first start there are no sections yet, so this does nothing:
+    // _initDefaultCategories creates them and distributes the apps.
+    for (final application in newApps) {
+      final targetCategory =
+          _findTargetCategoryForNewApp(application.sideloaded);
+      if (targetCategory != null) {
+        await addToCategory(application, targetCategory,
+            shouldNotifyListeners: false);
       }
     }
 
@@ -499,8 +647,12 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
         return bTime.compareTo(aTime); // Descending (newest first)
       });
     } else {
-      category.applications.sortBy<num>(
-          (application) => application.categoryOrders[category.id]!);
+      category.applications.sort((a, b) {
+        final aOrder = a.categoryOrders[category.id] ?? double.infinity;
+        final bOrder = b.categoryOrders[category.id] ?? double.infinity;
+        if (aOrder == bOrder) return a.packageName.compareTo(b.packageName);
+        return aOrder.compareTo(bOrder);
+      });
     }
   }
 
@@ -682,7 +834,8 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
         order: nextOrder,
       ));
       app.categoryOrders[categoryFound.id] = nextOrder;
-      categoryFound.applications.add(app);
+      // Category lists hold visible apps only; showApplication adds the rest.
+      if (!app.hidden) categoryFound.applications.add(app);
       nextOrder++;
     }
 
@@ -804,6 +957,9 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
     List<AppsCategoriesCompanion> orderedAppCategories = [];
 
     for (int i = 0; i < applications.length; ++i) {
+      // In memory too: sorting goes by this value, so with only the database
+      // updated the next sort put the category back into its previous order.
+      applications[i].categoryOrders[categoryFound.id] = i;
       orderedAppCategories.add(AppsCategoriesCompanion(
         categoryId: Value(categoryFound.id),
         appPackageName: Value(applications[i].packageName),
@@ -893,6 +1049,14 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
     App application = applications.removeAt(oldIndex);
     applications.insert(newIndex, application);
 
+    notifyListeners();
+  }
+
+  /// Puts a category back into its saved order after a move was cancelled.
+  void cancelReorderApplication(Category category) {
+    final categoryFound = _categoriesById[category.id];
+    if (categoryFound == null) return;
+    sortCategory(categoryFound);
     notifyListeners();
   }
 
