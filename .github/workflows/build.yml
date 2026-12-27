@@ -58,6 +58,7 @@ jobs:
           test/network_events_test.dart
           test/providers/apps_service_package_events_test.dart
           test/providers/hotel_mode_lockout_test.dart
+          test/providers/light_mode_test.dart
           test/providers/tv_inputs_service_lifecycle_test.dart
           test/providers/update_service_test.dart
           test/widgets/home_navigation_test.dart

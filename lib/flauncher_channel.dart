@@ -35,6 +35,12 @@ class FLauncherChannel {
   // fallback below was unreachable and the caller waited forever.
   static const Duration _heavyTimeout = Duration(seconds: 6);
 
+  // The app list has a background queue of its own. On the shared one every icon
+  // waited behind it, and once that took longer than _heavyTimeout the icons
+  // were loaded on the Android main thread for the next minutes.
+  static const _appsChannel = MethodChannel('cz.smotrim.launcher/method_apps');
+  static const Duration _appsTimeout = Duration(seconds: 12);
+
   // When the background channel last let us down. Calls go straight to the
   // main channel for a while after that, so a broken background path costs one
   // short delay instead of one per call.
@@ -76,19 +82,16 @@ class FLauncherChannel {
   static const _notificationsEventChannel = EventChannel('cz.smotrim.launcher/event_notifications');
 
   Future<List<Map<dynamic, dynamic>>> getApplications() async {
-    // This one gates the whole launcher: until it answers, the home screen has
-    // nothing to show but a spinner. It must never be able to wait forever.
-    if (_heavyChannelUsable) {
-      try {
-        final applications = await _heavyChannel
-            .invokeListMethod<Map<dynamic, dynamic>>("getApplications")
-            .timeout(_heavyTimeout);
-        if (applications != null) return applications;
-      } catch (e) {
-        debugPrint("Background channel unusable (getApplications: $e); "
-            "falling back to the main channel for a while.");
-      }
-      _markHeavyChannelFailed();
+    // On the very first start the home screen has nothing to show until this
+    // answers. It must never be able to wait forever.
+    try {
+      final applications = await _appsChannel
+          .invokeListMethod<Map<dynamic, dynamic>>("getApplications")
+          .timeout(_appsTimeout);
+      if (applications != null) return applications;
+    } catch (e) {
+      debugPrint("Background channel unusable (getApplications: $e); "
+          "falling back to the main channel.");
     }
     List<Map<dynamic, dynamic>>? applications = await _methodChannel.invokeListMethod("getApplications");
     return applications!;
@@ -213,6 +216,10 @@ class FLauncherChannel {
 
   Future<void> openWifiSettings() async =>
       await _methodChannel.invokeMethod("openWifiSettings");
+
+  /// Whether the box is weak enough to start out in light mode.
+  Future<bool> isLowEndDevice() async =>
+      await _methodChannel.invokeMethod<bool>("isLowEndDevice") ?? false;
 
   Future<void> openDefaultLauncherSettings() async =>
       await _methodChannel.invokeMethod("openDefaultLauncherSettings");

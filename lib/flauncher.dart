@@ -33,6 +33,7 @@ import 'package:flauncher/widgets/subscription_button.dart';
 import 'package:flauncher/widgets/player_install_button.dart';
 import 'package:flauncher/widgets/app_store_button.dart';
 import 'package:flauncher/widgets/update_banner.dart';
+import 'package:flutter/foundation.dart' hide Category;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:flauncher/l10n/app_localizations.dart';
@@ -48,6 +49,27 @@ class FLauncher extends StatefulWidget {
 
 class _FLauncherState extends State<FLauncher> {
   final GlobalKey<FocusAwareAppBarState> _appBarKey = GlobalKey();
+
+  // The first frame builds only what is on screen; the rows below follow in the
+  // next one.
+  bool _firstFrameDone = false;
+
+  /// The built sections, each with what it was built from.
+  Map<Key, (List<Object?>, Widget)> _sectionCache = {};
+
+  /// Returns the same widget while [inputs] stay equal, which makes Flutter skip
+  /// everything below it. The app list notifies about any change to any app, and
+  /// all sections used to be built again each time -- on every step of moving a
+  /// card, too.
+  Widget _cachedSection(Map<Key, (List<Object?>, Widget)> next, Key key,
+      List<Object?> inputs, Widget Function() build) {
+    final cached = _sectionCache[key];
+    final entry = cached != null && listEquals(cached.$1, inputs)
+        ? cached
+        : (inputs, build());
+    next[key] = entry;
+    return entry.$2;
+  }
 
   @override
   Widget build(BuildContext context) => Actions(
@@ -94,6 +116,11 @@ class _FLauncherState extends State<FLauncher> {
                 child: Consumer2<AppsService, HotelModeService>(
                   builder: (context, appsService, hotel, _) {
                     if (appsService.initialized) {
+                      if (!_firstFrameDone) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) setState(() => _firstFrameDone = true);
+                        });
+                      }
                       // CustomScrollView, not SingleChildScrollView+Column: the
                       // latter built and laid out every category — and therefore
                       // every app card, with its image load and animation
@@ -102,7 +129,7 @@ class _FLauncherState extends State<FLauncher> {
                         // Keeps the next row built although it is off screen:
                         // D-pad up/down only finds cards that exist. Spacers
                         // push that row further away, so they are added on top.
-                        cacheExtent: appsService.launcherSections
+                        cacheExtent: !_firstFrameDone ? 0 : appsService.launcherSections
                             .whereType<LauncherSpacer>()
                             .fold<double>(400, (sum, spacer) => sum + spacer.height),
                         slivers: _sectionSlivers(appsService.launcherSections, hotel),
@@ -140,6 +167,7 @@ class _FLauncherState extends State<FLauncher> {
         ),
     ];
     bool firstCategoryFound = false;
+    final Map<Key, (List<Object?>, Widget)> sectionCache = {};
 
     List<Widget> rows = [];
     void flushRows() {
@@ -174,9 +202,14 @@ class _FLauncherState extends State<FLauncher> {
       bool isFirstSection = !firstCategoryFound;
       if (isFirstSection) firstCategoryFound = true;
 
+      final List<Object?> inputs = [
+        category.name, category.type, category.sort, category.rowHeight,
+        category.columnsCount, isFirstSection, ...apps,
+      ];
+
       switch (category.type) {
         case CategoryType.row:
-          rows.add(Padding(
+          rows.add(_cachedSection(sectionCache, sectionKey, inputs, () => Padding(
             key: sectionKey,
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: CategoryRow(
@@ -184,13 +217,13 @@ class _FLauncherState extends State<FLauncher> {
                 applications: apps,
                 isFirstSection: isFirstSection
             ),
-          ));
+          )));
           break; // Added break
         case CategoryType.grid:
           flushRows();
           // AppsGrid is a sliver widget, so the padding around it has to be a
           // SliverPadding rather than a box Padding.
-          slivers.add(SliverPadding(
+          slivers.add(_cachedSection(sectionCache, sectionKey, inputs, () => SliverPadding(
             key: sectionKey,
             padding: const EdgeInsets.symmetric(vertical: 8),
             sliver: AppsGrid(
@@ -198,11 +231,12 @@ class _FLauncherState extends State<FLauncher> {
                 applications: apps,
                 isFirstSection: isFirstSection
             ),
-          ));
+          )));
           break; // Added break
       }
     }
     flushRows();
+    _sectionCache = sectionCache;
 
     // Action buttons (subscription / installers / store) are hidden in hotel
     // mode — a guest must not install or change anything.

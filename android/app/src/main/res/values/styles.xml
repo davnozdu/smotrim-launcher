@@ -31,6 +31,8 @@
          
          This Theme is only used starting with V2 of Flutter's Android embedding. -->
     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
-        <item name="android:windowBackground">?android:colorBackground</item>
+        <!-- Black in both modes: the theme's own background is white by day, and
+             it shows for a moment whenever the launcher comes back. -->
+        <item name="android:windowBackground">@android:color/black</item>
     </style>
 </resources>

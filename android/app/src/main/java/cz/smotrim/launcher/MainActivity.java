@@ -87,6 +87,10 @@ public class MainActivity extends FlutterActivity {
     // background thread and completes the result from there.
     private static final String HEAVY_METHOD_CHANNEL = "cz.smotrim.launcher/method_bg";
 
+    // The app list, on a queue of its own. A queue runs one call at a time, and
+    // this one takes seconds on a slow box; every icon waited behind it.
+    private static final String APPS_METHOD_CHANNEL = "cz.smotrim.launcher/method_apps";
+
     // Kept so they can be cancelled when the engine goes away. Flutter does not
     // do that itself, and each one is registered with a system service that
     // would otherwise hold this activity -- and keep calling into a dead
@@ -159,6 +163,7 @@ public class MainActivity extends FlutterActivity {
                 }
                 case "openDefaultLauncherSettings" -> result.success(openDefaultLauncherSettings());
                 case "openWifiSettings" -> result.success(openWifiSettings());
+                case "isLowEndDevice" -> result.success(isLowEndDevice());
                 case "getTvInputs" -> result.success(getTvInputs());
                 case "launchTvInput" -> result.success(launchTvInput(call.arguments()));
                 case "checkNotificationListenerPermission" -> result.success(checkNotificationListenerPermission());
@@ -181,7 +186,6 @@ public class MainActivity extends FlutterActivity {
                 .setMethodCallHandler((call, result) -> {
                     try {
                         switch (call.method) {
-                            case "getApplications" -> result.success(getApplications());
                             case "getApplicationBanner" -> result.success(getApplicationBanner(call.arguments()));
                             case "getApplicationIcon" -> result.success(getApplicationIcon(call.arguments()));
                             case "getActiveNetworkInformation" -> result.success(getActiveNetworkInformation());
@@ -194,6 +198,21 @@ public class MainActivity extends FlutterActivity {
                         // Must always complete the result: a handler that returns
                         // without answering leaves the Dart Future pending forever,
                         // which the UI can only render as an endless spinner.
+                        t.printStackTrace();
+                        result.error("NATIVE_ERROR", String.valueOf(t), null);
+                    }
+                });
+
+        new MethodChannel(messenger, APPS_METHOD_CHANNEL, StandardMethodCodec.INSTANCE,
+                messenger.makeBackgroundTaskQueue())
+                .setMethodCallHandler((call, result) -> {
+                    try {
+                        if ("getApplications".equals(call.method)) {
+                            result.success(getApplications());
+                        } else {
+                            result.notImplemented();
+                        }
+                    } catch (Throwable t) {
                         t.printStackTrace();
                         result.error("NATIVE_ERROR", String.valueOf(t), null);
                     }
@@ -1250,24 +1269,34 @@ public class MainActivity extends FlutterActivity {
         return launchActivityFromAction(Settings.ACTION_SETTINGS);
     }
 
-    private boolean openWifiSettings() {
-        // 1. Try Android Q+ WiFi panel
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            Intent panelIntent = new Intent(Settings.Panel.ACTION_WIFI);
-            if (tryStartActivity(panelIntent)) {
-                return true;
-            }
-        }
+    // Boxes sold with 1 or 1.5 GB; those with 2 GB report about 1.8.
+    private static final long LOW_END_MEMORY_BYTES = 1700L * 1024 * 1024;
 
-        // 2. Try standard WiFi settings
-        Intent wifiIntent = new Intent(Settings.ACTION_WIFI_SETTINGS);
-        if (tryStartActivity(wifiIntent)) {
+    /** Whether this box is weak enough to start out in light mode. */
+    private boolean isLowEndDevice() {
+        ActivityManager manager = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+        if (manager == null) return false;
+        if (manager.isLowRamDevice()) return true;
+        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(info);
+        return info.totalMem < LOW_END_MEMORY_BYTES;
+    }
+
+    private boolean openWifiSettings() {
+        // 1. The full system page: networks, passwords, switching Wi-Fi on. On a
+        // TV it covers a wired connection too.
+        if (tryStartActivity(new Intent(Settings.ACTION_WIFI_SETTINGS))) {
             return true;
         }
 
-        // 3. Fallback to general wireless settings
-        Intent wirelessIntent = new Intent(Settings.ACTION_WIRELESS_SETTINGS);
-        if (tryStartActivity(wirelessIntent)) {
+        // 2. General wireless settings
+        if (tryStartActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS))) {
+            return true;
+        }
+
+        // 3. The small Wi-Fi panel (Android 10 and later)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                && tryStartActivity(new Intent(Settings.Panel.ACTION_WIFI))) {
             return true;
         }
 

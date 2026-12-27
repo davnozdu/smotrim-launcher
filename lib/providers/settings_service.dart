@@ -34,6 +34,7 @@ const _showAppNamesBelowIconsKey = "show_app_names_below_icons";
 const _themesKey = "app_banner_shape";
 const _hideHighlightOutlineOnHomescreenKey = "hide_highlight_outline_on_homescreen";
 const _appSelectorTransitionAnimationEnabledKey = "app_selector_transition_animation_enabled";
+const _lightModeKey = "light_mode";
 const _showDateInStatusBarKey = "show_date_in_status_bar";
 const _showTimeInStatusBarKey = "show_time_in_status_bar";
 const _timeFormatKey = "time_format";
@@ -78,6 +79,7 @@ class SettingsService extends ChangeNotifier {
   late String _themes;
   late bool _hideHighlightOutlineOnHomescreen;
   late bool _appSelectorTransitionAnimationEnabled;
+  late bool _lightMode;
   late bool _showDateInStatusBar;
   late bool _showTimeInStatusBar;
   late String? _gradientUuid;
@@ -104,6 +106,9 @@ class SettingsService extends ChangeNotifier {
   bool get hideHighlightOutlineOnHomescreen => _hideHighlightOutlineOnHomescreen;
 
   bool get appSelectorTransitionAnimationEnabled => _appSelectorTransitionAnimationEnabled;
+
+  /// No shadows or animations on the home screen, for slow boxes.
+  bool get lightMode => _lightMode;
 
   bool get showDateInStatusBar => _showDateInStatusBar;
 
@@ -142,6 +147,7 @@ class SettingsService extends ChangeNotifier {
     _themes = _sharedPreferences.getString(_themesKey) ?? "modern";
     _hideHighlightOutlineOnHomescreen = _sharedPreferences.getBool(_hideHighlightOutlineOnHomescreenKey) ?? false;
     _appSelectorTransitionAnimationEnabled = _sharedPreferences.getBool(_appSelectorTransitionAnimationEnabledKey) ?? true;
+    _lightMode = _sharedPreferences.getBool(_lightModeKey) ?? false;
     _showDateInStatusBar = _sharedPreferences.getBool(_showDateInStatusBarKey) ?? true;
     _showTimeInStatusBar = _sharedPreferences.getBool(_showTimeInStatusBarKey) ?? true;
     _gradientUuid = _sharedPreferences.getString(_gradientUuidKey);
@@ -243,6 +249,24 @@ class SettingsService extends ChangeNotifier {
   Future<void> setAppSelectorTransitionAnimationEnabled(bool enabled) async {
     await _sharedPreferences.setBool(_appSelectorTransitionAnimationEnabledKey, enabled);
     _appSelectorTransitionAnimationEnabled = enabled;
+    notifyListeners();
+  }
+
+  /// On the first start, turns light mode on if the box is weak. After that it
+  /// is up to the user.
+  Future<void> chooseLightMode(Future<bool> Function() isLowEndDevice) async {
+    if (_sharedPreferences.containsKey(_lightModeKey)) return;
+    try {
+      await setLightMode(await isLowEndDevice());
+    } catch (e) {
+      debugPrint("Could not tell how fast the device is: $e");
+    }
+  }
+
+  Future<void> setLightMode(bool enabled) async {
+    await _sharedPreferences.setBool(_lightModeKey, enabled);
+    if (_lightMode == enabled) return;
+    _lightMode = enabled;
     notifyListeners();
   }
 

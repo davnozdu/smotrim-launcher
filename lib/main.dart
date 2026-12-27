@@ -41,6 +41,9 @@ Future<void> main() async {
   // Keep the decoded-image cache small — TV boxes are low on RAM and the home
   // only shows a bounded set of app banners/icons (already downscaled).
   PaintingBinding.instance.imageCache.maximumSizeBytes = 40 << 20; // 40 MB
+  // A TV is driven by a remote. Left to find that out by itself, Flutter showed
+  // no focus until the first key press, and rebuilt every card on it.
+  FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
   initializeDateFormatting();
 
   final sharedPreferences = await SharedPreferences.getInstance();
@@ -50,7 +53,8 @@ Future<void> main() async {
   runApp(MultiProvider(
       providers: [
         ChangeNotifierProvider(
-            create: (_) => SettingsService(sharedPreferences),
+            create: (_) => SettingsService(sharedPreferences)
+              ..chooseLightMode(fLauncherChannel.isLowEndDevice),
             lazy: false),
         ChangeNotifierProvider(create: (_) => AppsService(fLauncherChannel, fLauncherDatabase)),
         ChangeNotifierProvider(create: (_) => LauncherState()),

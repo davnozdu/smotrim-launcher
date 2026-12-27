@@ -16,6 +16,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'dart:math';
 import 'dart:async';
 
 import 'package:flauncher/actions.dart';
@@ -169,7 +170,10 @@ class _AppCardState extends State<AppCard> with SingleTickerProviderStateMixin {
     final bool showAppNames = context.select<SettingsService, bool>((s) => s.showAppNamesBelowIcons);
     final String themes = context.select<SettingsService, String>((s) => s.themes);
     final bool hideHighlightOutlineOnHomescreen = context.select<SettingsService, bool>((s) => s.hideHighlightOutlineOnHomescreen);
-    final bool appSelectorTransitionAnimationEnabled = context.select<SettingsService, bool>((s) => s.appSelectorTransitionAnimationEnabled);
+    final bool lightMode = context.select<SettingsService, bool>((s) => s.lightMode);
+    final bool appSelectorTransitionAnimationEnabled = !lightMode &&
+        context.select<SettingsService, bool>((s) => s.appSelectorTransitionAnimationEnabled);
+    final Duration pressDuration = lightMode ? Duration.zero : const Duration(milliseconds: 150);
 
     BorderRadius borderRadius;
     BorderRadius innerBorderRadius;
@@ -210,11 +214,12 @@ class _AppCardState extends State<AppCard> with SingleTickerProviderStateMixin {
           },
           child: AnimatedScale(
           scale: _clicked ? 0.9 : 1.0,
-          duration: const Duration(milliseconds: 150),
+          duration: pressDuration,
           curve: Curves.easeOutCubic,
           child: AnimatedOpacity(
-            opacity: _clicked ? 0.5 : 1.0,
-            duration: const Duration(milliseconds: 150),
+            // Half transparent means drawing the card off screen first.
+            opacity: _clicked && !lightMode ? 0.5 : 1.0,
+            duration: pressDuration,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -245,7 +250,10 @@ class _AppCardState extends State<AppCard> with SingleTickerProviderStateMixin {
                                 Material(
                           borderRadius: borderRadius,
                           clipBehavior: Clip.antiAlias,
-                          elevation: shouldHighlight ? (themes == 'premium' ? 32 : (themes == 'classic' ? 8 : 16)) : 0,
+                          elevation: shouldHighlight && !lightMode ? (themes == 'premium' ? 32 : (themes == 'classic' ? 8 : 16)) : 0,
+                          // At once, while the card grows. Fading it in meant
+                          // computing a different shadow for every frame.
+                          animationDuration: Duration.zero,
                           shadowColor: Colors.black,
                           child: Stack(
                             fit: StackFit.expand,
@@ -291,13 +299,12 @@ class _AppCardState extends State<AppCard> with SingleTickerProviderStateMixin {
                                   );
                                 },
                               ),
-                              InkWell(
+                              // Not an InkWell: its focus highlight, though
+                              // transparent here, still animated and repainted
+                              // the card on every focus change.
+                              Focus(
                                 focusNode: _focusNode,
                                 autofocus: widget.autofocus,
-                                focusColor: Colors.transparent,
-                                child: _appImage(),
-                                onTap: () => _onPressed(context, LogicalKeyboardKey.enter),
-                                onLongPress: () => _onLongPress(context, LogicalKeyboardKey.enter),
                                 onFocusChange: (focused) {
                                   // Only the card *gaining* focus should scroll
                                   // itself into view. Doing it on focus loss too
@@ -315,10 +322,15 @@ class _AppCardState extends State<AppCard> with SingleTickerProviderStateMixin {
                                     // I don't know
                                     alignment: 0.5,
                                     curve: Curves.easeInOut,
-                                    duration: Duration(milliseconds: 100)
+                                    duration: lightMode ? Duration.zero : const Duration(milliseconds: 100)
                                   );
                                 },
-
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () => _onPressed(context, LogicalKeyboardKey.enter),
+                                  onLongPress: () => _onLongPress(context, LogicalKeyboardKey.enter),
+                                  child: _appImage(),
+                                ),
                               ),
                               if (_moving) ..._arrows(),
                               IgnorePointer(
@@ -436,8 +448,18 @@ class _AppCardState extends State<AppCard> with SingleTickerProviderStateMixin {
     // Cap the decoded resolution so an over-sized banner/icon supplied by an
     // app does not blow up the image cache. The cap is generous enough to stay
     // crisp on a TV card and is a no-op for the usual small assets.
-    final cacheWidth = type == AppImageType.Banner ? 512 : 192;
+    final cacheWidth = type == AppImageType.Banner ? _bannerDecodeWidth() : 192;
     return (type, ResizeImage(MemoryImage(bytes), width: cacheWidth, policy: ResizeImagePolicy.fit));
+  }
+
+  /// The widest a focused card gets on this screen: in a row of the largest
+  /// height (238 dp, enlarged) or in a grid of the fewest columns (5). A 720p
+  /// interface needs far fewer pixels than the 512 that suit 1080p.
+  static int _bannerDecodeWidth() {
+    final views = WidgetsBinding.instance.platformDispatcher.views;
+    if (views.isEmpty) return 512;
+    final view = views.first;
+    return min(512, max(280 * view.devicePixelRatio, view.physicalSize.width / 5 * 1.15).ceil());
   }
 
   Widget _appImage()
@@ -497,20 +519,9 @@ class _AppCardState extends State<AppCard> with SingleTickerProviderStateMixin {
           );
         }
         else {
-          return Padding(
-            padding: const EdgeInsets.all(8),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const CircularProgressIndicator(),
-                  const SizedBox(height: 0, width: 16),
-                  Text(AppLocalizations.of(context)!.loading)
-                ],
-              ),
-            ),
-          );
+          // Empty, not a progress indicator: a spinner on every card kept the
+          // screen redrawing while the box was busy loading those very images.
+          return const SizedBox.expand();
         }
       }
     );

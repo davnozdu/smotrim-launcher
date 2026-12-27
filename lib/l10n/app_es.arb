@@ -259,5 +259,6 @@
     "favoriteApps": "Aplicaciones favoritas",
     "timeBasedWallpaper": "Fondo según la hora",
     "pickDayWallpaper": "Elegir fondo de día",
-    "pickNightWallpaper": "Elegir fondo de noche"
+    "pickNightWallpaper": "Elegir fondo de noche",
+    "lightMode": "Modo ligero para dispositivos lentos"
 }

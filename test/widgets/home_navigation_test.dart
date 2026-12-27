@@ -19,6 +19,7 @@ import 'package:flauncher/providers/wallpaper_service.dart';
 import 'package:flauncher/widgets/add_to_category_dialog.dart';
 import 'package:flauncher/widgets/app_card.dart';
 import 'package:flauncher/widgets/application_info_panel.dart';
+import 'package:flauncher/widgets/focusable_icon_button.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -93,7 +94,21 @@ void main() {
   late _FakeAppsService apps;
   late LauncherState launcherState;
 
-  Future<void> pumpHome(WidgetTester tester, List<LauncherSection> sections) async {
+  /// Calls that reached the platform, by name.
+  late List<String> platformCalls;
+
+  Future<void> pumpHome(WidgetTester tester, List<LauncherSection> sections,
+      {Map<String, Object> settingsValues = const {}, Map<String, Object>? network}) async {
+    platformCalls = [];
+    for (final name in ['method', 'method_bg']) {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          MethodChannel('cz.smotrim.launcher/$name'), (call) async {
+        platformCalls.add(call.method);
+        return call.method == 'getActiveNetworkInformation' ? network : true;
+      });
+    }
+    // As in main().
+    FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
     tester.view.physicalSize = const Size(1920, 1080);
     tester.view.devicePixelRatio = 2; // 960x540 dp, a 1080p TV
     addTearDown(tester.view.reset);
@@ -104,7 +119,7 @@ void main() {
       tester.binding.defaultBinaryMessenger.setMockStreamHandler(
           EventChannel('cz.smotrim.launcher/$name'), MockStreamHandler.inline(onListen: (_, __) {}));
     }
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues(settingsValues);
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('plugins.flutter.io/path_provider'),
         (_) async => Directory.systemTemp.path);
@@ -249,6 +264,86 @@ void main() {
     }
     expect(up, down.reversed);
     await close(tester);
+  });
+
+  testWidgets('a change to the app list does not rebuild the cards', (tester) async {
+    await pumpHome(tester, [for (var id = 1; id <= 4; id++) _section(id, CategoryType.row, 6)]);
+    var cards = 0;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget is AppCard) cards++;
+    };
+    apps.notifyListeners();
+    await tester.pump();
+    expect(cards, 0);
+
+    // Only the section that did change.
+    apps.launcherSections.whereType<Category>().first.applications.removeLast();
+    apps.notifyListeners();
+    await tester.pump();
+    debugOnRebuildDirtyWidget = null;
+    expect(cards, inInclusiveRange(1, 6));
+    expect(find.text('s1.a5'), findsNothing);
+    await close(tester);
+  });
+
+  testWidgets('in light mode a key press is drawn without animation', (tester) async {
+    await pumpHome(tester, [for (var id = 1; id <= 4; id++) _section(id, CategoryType.row, 10)],
+        settingsValues: {'light_mode': true});
+    await focusFirstCard(tester);
+    for (final key in [LogicalKeyboardKey.arrowRight, LogicalKeyboardKey.arrowDown]) {
+      await tester.sendKeyEvent(key);
+      var frames = 0;
+      while (tester.binding.hasScheduledFrame && frames < 20) {
+        await tester.pump(const Duration(milliseconds: 16));
+        frames++;
+      }
+      expect(frames, lessThanOrEqualTo(2));
+    }
+    await close(tester);
+  });
+
+  group('the network icon', () {
+    const wifi = {'networkAccess': true, 'internetAccess': true, 'networkType': 1};
+
+    /// Up from the first row to the gear, then right to the network icon.
+    Future<void> goToIcon(WidgetTester tester) async {
+      await focusFirstCard(tester);
+      await press(tester, LogicalKeyboardKey.arrowUp);
+      await press(tester, LogicalKeyboardKey.arrowRight);
+    }
+
+    testWidgets('opens the system Wi-Fi settings', (tester) async {
+      await pumpHome(tester, [_section(1, CategoryType.row, 4)], network: wifi);
+      expect(find.byIcon(Icons.wifi), findsOneWidget);
+      await goToIcon(tester);
+      expect(platformCalls, isNot(contains('openWifiSettings')));
+      await press(tester, LogicalKeyboardKey.select);
+      expect(platformCalls, contains('openWifiSettings'));
+      await close(tester);
+    });
+
+    testWidgets('is crossed out without internet, and still opens the settings', (tester) async {
+      // Connected to the router, but the line is dead.
+      await pumpHome(tester, [_section(1, CategoryType.row, 4)], network: {...wifi, 'internetAccess': false});
+      expect(find.byIcon(Icons.wifi_off), findsOneWidget);
+      await goToIcon(tester);
+      await press(tester, LogicalKeyboardKey.select);
+      expect(platformCalls, contains('openWifiSettings'));
+      await close(tester);
+    });
+
+    testWidgets('leads nowhere in hotel mode', (tester) async {
+      final section = _section(1, CategoryType.row, 4);
+      await pumpHome(tester, [section], network: wifi, settingsValues: {
+        'hotel_enabled': true,
+        'hotel_allowed': [for (final app in section.applications) app.packageName],
+      });
+      expect(find.byIcon(Icons.wifi), findsOneWidget);
+      await goToIcon(tester);
+      expect(
+          find.ancestor(of: find.byIcon(Icons.wifi), matching: find.byType(FocusableIconButton)), findsNothing);
+      await close(tester);
+    });
   });
 
   testWidgets('a held arrow is slowed down, single presses are not', (tester) async {

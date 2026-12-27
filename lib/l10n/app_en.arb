@@ -259,5 +259,6 @@
     "categoryLiveTv": "Live TV",
     "categorySports": "Sports",
     "categoryNews": "News",
-    "categoryTools": "Tools"
+    "categoryTools": "Tools",
+    "lightMode": "Light mode for slow devices"
 }

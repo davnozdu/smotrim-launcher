@@ -32,6 +32,12 @@ class MiscPanelPage extends StatelessWidget {
                 secondary: Icon(Icons.notifications_active),
               ),
               RoundedSwitchListTile(
+                value: settingsService.lightMode,
+                onChanged: (value) => settingsService.setLightMode(value),
+                title: Text(localizations.lightMode, style: Theme.of(context).textTheme.bodyMedium),
+                secondary: Icon(Icons.speed),
+              ),
+              RoundedSwitchListTile(
                 value: settingsService.showCategoryTitles,
                 onChanged: (value) => settingsService.setShowCategoryTitles(value),
                 title: Text(localizations.showCategoryTitles, style: Theme.of(context).textTheme.bodyMedium),
