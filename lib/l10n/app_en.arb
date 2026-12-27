@@ -247,5 +247,17 @@
     "hotelPinChanged": "PIN changed",
     "hotelResetByApps": "Reset data by app",
     "hotelResetByAppsDesc": "Pick the apps to wipe now (data and cache).",
-    "install": "Install"
+    "install": "Install",
+    "addToFavorites": "Add to Favorites",
+    "removeFromFavorites": "Remove from Favorites",
+    "noApplicationsFound": "No applications found",
+    "selectName": "Select a name",
+    "categoryMoviesShows": "Movies & Shows",
+    "categoryMusic": "Music",
+    "categoryGames": "Games",
+    "categoryEntertainment": "Entertainment",
+    "categoryLiveTv": "Live TV",
+    "categorySports": "Sports",
+    "categoryNews": "News",
+    "categoryTools": "Tools"
 }

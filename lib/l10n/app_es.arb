@@ -243,5 +243,21 @@
     "hotelPinChanged": "PIN cambiado",
     "hotelResetByApps": "Restablecer datos por app",
     "hotelResetByAppsDesc": "Elija las apps cuyos datos y caché borrar ahora.",
-    "install": "Instalar"
+    "install": "Instalar",
+    "addToFavorites": "Añadir a favoritos",
+    "removeFromFavorites": "Quitar de favoritos",
+    "noApplicationsFound": "No se encontraron aplicaciones",
+    "selectName": "Seleccione un nombre",
+    "categoryMoviesShows": "Películas y series",
+    "categoryMusic": "Música",
+    "categoryGames": "Juegos",
+    "categoryEntertainment": "Entretenimiento",
+    "categoryLiveTv": "TV en directo",
+    "categorySports": "Deportes",
+    "categoryNews": "Noticias",
+    "categoryTools": "Herramientas",
+    "favoriteApps": "Aplicaciones favoritas",
+    "timeBasedWallpaper": "Fondo según la hora",
+    "pickDayWallpaper": "Elegir fondo de día",
+    "pickNightWallpaper": "Elegir fondo de noche"
 }

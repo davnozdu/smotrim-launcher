@@ -247,5 +247,17 @@
     "hotelPinChanged": "PIN-код змінено",
     "hotelResetByApps": "Скидання даних за застосунками",
     "hotelResetByAppsDesc": "Виберіть застосунки, дані та кеш яких очистити.",
-    "install": "Встановити"
+    "install": "Встановити",
+    "addToFavorites": "До обраного",
+    "removeFromFavorites": "Прибрати з обраного",
+    "noApplicationsFound": "Застосунки не знайдено",
+    "selectName": "Виберіть назву",
+    "categoryMoviesShows": "Фільми та серіали",
+    "categoryMusic": "Музика",
+    "categoryGames": "Ігри",
+    "categoryEntertainment": "Розваги",
+    "categoryLiveTv": "ТБ-канали",
+    "categorySports": "Спорт",
+    "categoryNews": "Новини",
+    "categoryTools": "Інструменти"
 }

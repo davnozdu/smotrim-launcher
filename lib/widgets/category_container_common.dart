@@ -5,7 +5,7 @@ import 'package:flauncher/l10n/app_localizations.dart';
 
 import 'ensure_visible.dart';
 
-/// Localizes the built-in default category names for display, while leaving
+/// Localizes the built-in and preset category names for display, while leaving
 /// user-renamed categories untouched (the stored name is also used as a sort
 /// key elsewhere, so only the displayed title is translated here).
 String localizedCategoryName(BuildContext context, String name) {
@@ -17,6 +17,22 @@ String localizedCategoryName(BuildContext context, String name) {
       return l.categoryFavorites;
     case 'Non-TV Apps':
       return l.categoryNonTvApps;
+    case 'Movies & Shows':
+      return l.categoryMoviesShows;
+    case 'Music':
+      return l.categoryMusic;
+    case 'Games':
+      return l.categoryGames;
+    case 'Entertainment':
+      return l.categoryEntertainment;
+    case 'Live TV':
+      return l.categoryLiveTv;
+    case 'Sports':
+      return l.categorySports;
+    case 'News':
+      return l.categoryNews;
+    case 'Tools':
+      return l.categoryTools;
     default:
       return name;
   }

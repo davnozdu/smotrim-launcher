@@ -72,7 +72,7 @@ class AppDetailsPage extends StatelessWidget {
               _buildListTile(
                 context,
                 icon: appsService.isAppInFavorites(application) ? Icons.star : Icons.star_border,
-                title: appsService.isAppInFavorites(application) ? 'Remove from Fav' : 'Add to Fav',
+                title: appsService.isAppInFavorites(application) ? localizations.removeFromFavorites : localizations.addToFavorites,
                 onTap: () => appsService.toggleFavorite(application),
               ),
               _buildListTile(

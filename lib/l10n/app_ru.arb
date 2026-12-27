@@ -247,5 +247,17 @@
     "hotelPinChanged": "ПИН-код изменён",
     "hotelResetByApps": "Сброс данных по приложениям",
     "hotelResetByAppsDesc": "Выберите приложения, данные и кеш которых очистить.",
-    "install": "Установить"
+    "install": "Установить",
+    "addToFavorites": "В избранное",
+    "removeFromFavorites": "Убрать из избранного",
+    "noApplicationsFound": "Приложения не найдены",
+    "selectName": "Выберите название",
+    "categoryMoviesShows": "Фильмы и сериалы",
+    "categoryMusic": "Музыка",
+    "categoryGames": "Игры",
+    "categoryEntertainment": "Развлечения",
+    "categoryLiveTv": "ТВ-каналы",
+    "categorySports": "Спорт",
+    "categoryNews": "Новости",
+    "categoryTools": "Инструменты"
 }

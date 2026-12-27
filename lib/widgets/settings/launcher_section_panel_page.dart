@@ -19,6 +19,7 @@
 import 'dart:async';
 
 import 'package:flauncher/providers/apps_service.dart';
+import 'package:flauncher/widgets/category_container_common.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -424,7 +425,7 @@ class _CategorySettingsState extends State<_CategorySettings>
               isDense: true,
               isExpanded: true,
               value: sectionNamePresets.contains(_name) ? _name : 'Custom...',
-              hint: Text(_name.isEmpty ? 'Select a name' : _name, style: Theme.of(context).textTheme.bodySmall),
+              hint: Text(_name.isEmpty ? localizations.selectName : _name, style: Theme.of(context).textTheme.bodySmall),
               onChanged: (value) {
                 setState(() {
                   if (value == 'Custom...') {
@@ -439,7 +440,9 @@ class _CategorySettingsState extends State<_CategorySettings>
               },
               items: sectionNamePresets.map((name) => DropdownMenuItem(
                 value: name,
-                child: Text(name, style: Theme.of(context).textTheme.bodySmall),
+                child: Text(
+                    name == 'Custom...' ? localizations.customName : localizedCategoryName(context, name),
+                    style: Theme.of(context).textTheme.bodySmall),
               )).toList(),
             )
           )
