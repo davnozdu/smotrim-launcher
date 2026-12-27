@@ -42,7 +42,7 @@ class DateTimeWidget extends StatefulWidget {
   State<DateTimeWidget> createState() => _DateTimeWidgetState();
 }
 
-class _DateTimeWidgetState extends State<DateTimeWidget> {
+class _DateTimeWidgetState extends State<DateTimeWidget> with WidgetsBindingObserver {
   late DateFormat _dateFormat;
   late DateTime   _now;
   Timer?          _timer;
@@ -50,10 +50,24 @@ class _DateTimeWidgetState extends State<DateTimeWidget> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
 
     _dateFormat = DateFormat(widget._dateTimeFormatString, Platform.localeName);
     _now = DateTime.now();
     _scheduleTick();
+  }
+
+  // Timers stand still while the box sleeps, so after waking the clock showed
+  // the old time until the next tick. And nobody sees it tick behind an app.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshTime();
+      _scheduleTick();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _timer?.cancel();
+    }
   }
 
   /// Fires on the next interval boundary (the turn of the minute, or of the
@@ -119,6 +133,7 @@ class _DateTimeWidgetState extends State<DateTimeWidget> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     super.dispose();
   }
