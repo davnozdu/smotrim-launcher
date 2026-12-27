@@ -5,6 +5,7 @@ on:
     branches:
       - master
       - main
+      - 'audit/lifecycle-check-20260930'
     tags:
       - 'v*'
   workflow_dispatch:
@@ -51,6 +52,10 @@ jobs:
       - name: Analyze
         run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
 
+      - name: Run database and focus traversal tests
+        if: startsWith(github.ref, 'refs/heads/audit/')
+        run: flutter test test/database_test.dart test/custom_traversal_policy_test.dart test/providers/tv_inputs_service_lifecycle_test.dart
+
       - name: Decode keystore (release signing)
         id: keystore
         env:
@@ -76,7 +81,7 @@ jobs:
       # refuses a lower versionCode and the in-app updater never offers one.
       # The base clears every code shipped so far, 9200 included.
       - name: Build release APK (signed)
-        if: steps.keystore.outputs.signed == 'true'
+        if: steps.keystore.outputs.signed == 'true' && !startsWith(github.ref, 'refs/heads/audit/')
         run: |
           VC=$((10000 + GITHUB_RUN_NUMBER))
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
@@ -91,7 +96,7 @@ jobs:
           fi
 
       - name: Build debug APK (unsigned fallback)
-        if: steps.keystore.outputs.signed == 'false'
+        if: steps.keystore.outputs.signed == 'false' || startsWith(github.ref, 'refs/heads/audit/')
         run: flutter build apk --debug
 
       - name: Prepare release assets

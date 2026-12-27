@@ -39,7 +39,8 @@ public class NetworkEventStreamHandler implements EventChannel.StreamHandler
 
     @Override
     public void onListen(Object arguments, EventChannel.EventSink events) {
-
+        // A second listen without a cancel would leak the first registration.
+        onCancel(null);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 _networkCallback = new NetworkCallbackImplApi31(events, null);
