@@ -17,6 +17,7 @@
  */
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:collection';
 import 'package:collection/collection.dart' as collection;
@@ -264,6 +265,18 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
     // answered (no timeout, so nothing to catch). Both are covered here: come
     // what may, the launcher gives up waiting and renders what it has.
     try {
+      await _showSavedState().timeout(_initTimeout);
+    } catch (e) {
+      debugPrint("AppsService: no saved state to show: $e");
+    }
+    if (_initialized) {
+      // Let that screen appear before the box gets busy with the app list. The
+      // limit is for a launcher started in the background, which draws nothing.
+      await WidgetsBinding.instance.endOfFrame
+          .timeout(const Duration(seconds: 1), onTimeout: () {});
+    }
+
+    try {
       await _refreshState(shouldNotifyListeners: false).timeout(_initTimeout);
       if (_database.wasCreated) {
         await _initDefaultCategories().timeout(_initTimeout);
@@ -282,6 +295,60 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
 
     _scheduleMissingAppsRetry(0);
+  }
+
+  // What the database does not hold about the apps, so that the home screen can
+  // be drawn from saved data alone.
+  static const String _snapshotKey = "apps_snapshot";
+  String? _savedSnapshot;
+
+  /// Shows the home screen as it was left, before the platform is asked what is
+  /// installed.
+  ///
+  /// That question means reading the label of every app out of its APK, which on
+  /// a slow box takes seconds, and until it was answered there was nothing but a
+  /// spinner. A box short of memory kills the launcher while a video plays, so
+  /// this happened on ordinary Home presses, not only after boot.
+  /// [_refreshState] follows and corrects whatever has changed.
+  Future<void> _showSavedState() async {
+    final String? snapshot = (await _prefsAsync).getString(_snapshotKey);
+    if (snapshot == null) return;
+    final Map<String, dynamic> saved = jsonDecode(snapshot);
+    final Set<String> away = Set.from(saved["away"]);
+    final Set<String> sideloaded = Set.from(saved["sideloaded"]);
+    final Map<String, dynamic> actions = saved["actions"];
+
+    final apps = await _database.getApplications();
+    if (_database.wasCreated || apps.isEmpty) return;
+    for (final app in apps) {
+      app.sideloaded = sideloaded.contains(app.packageName);
+      app.action = actions[app.packageName];
+    }
+    await _loadSections(apps.where((app) => !away.contains(app.packageName)));
+    if (_disposed || _launcherSections.isEmpty) return;
+
+    _savedSnapshot = snapshot;
+    _initialized = true;
+    notifyListeners();
+  }
+
+  Future<void> _saveSnapshot() async {
+    final snapshot = jsonEncode({
+      // In the database but not on the screen: disabled apps, for one. Without
+      // this they would flash up on every start.
+      "away": _missingPackageNames.toList()..sort(),
+      "sideloaded": [
+        for (final app in _applications.values)
+          if (app.sideloaded) app.packageName
+      ]..sort(),
+      "actions": {
+        for (final app in _applications.values)
+          if (app.action != null) app.packageName: app.action
+      },
+    });
+    if (snapshot == _savedSnapshot) return;
+    _savedSnapshot = snapshot;
+    await (await _prefsAsync).setString(_snapshotKey, snapshot);
   }
 
   /// Runs [action] once every package change queued before it has finished.
@@ -361,6 +428,7 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
         final App? disabled = _applications[event['packageName']];
         if (disabled == null || disabled.action != null) return;
         _applications.remove(disabled.packageName);
+        _missingPackageNames.add(disabled.packageName);
         _removeFromCategories(disabled);
         break;
       case "PACKAGE_REMOVED":
@@ -378,6 +446,7 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
     // from the state before this event.
     _invalidateApplicationsCache();
     notifyListeners();
+    await _saveSnapshot();
   }
 
   void _removeFromCategories(App application) {
@@ -440,6 +509,7 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
     if (uninstalled.isEmpty) return;
     await _database.deleteApps(uninstalled);
     _missingPackageNames.removeAll(uninstalled);
+    await _saveSnapshot();
   }
 
   // There is deliberately no startup icon pre-cache any more.
@@ -553,23 +623,72 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
     // system just reported. (This query used to be issued twice: once before
     // the write — whose result was silently discarded — and once after.)
     //
-    // The sections are read here too, not before the app query: this also runs
-    // later on (see _scheduleMissingAppsRetry), and whatever the user rearranged
-    // while the platform was answering would be lost from the screen.
-    Future<List<App>> appsFromDatabaseFuture = _database.getApplications();
+    // The sections are read here too, not before the app query: the home screen
+    // is already in use by then (see _showSavedState), and whatever the user
+    // rearranged while the platform was answering would be lost from it.
+    final List<App> apps = [];
+    for (final App saved in await _database.getApplications()) {
+      final Map? fromSystem = appsFromSystemByPackageName[saved.packageName]?.$1;
+      if (fromSystem == null) continue;
+      if (fromSystem.containsKey('action')) {
+        saved.action = fromSystem['action'];
+      }
+      if (fromSystem.containsKey('sideloaded')) {
+        saved.sideloaded = fromSystem['sideloaded'];
+      }
+      apps.add(saved);
+    }
+    final Set<String> packagesInSections = await _loadSections(apps);
+
+    // Installed while the launcher was not running. A known app without
+    // sections was taken out of them by the user, so that one stays out.
+    //
+    // On the very first start there are no sections yet, so this does nothing:
+    // _initDefaultCategories creates them and distributes the apps.
+    for (final application in _applications.values.toList()) {
+      if (knownPackageNames.contains(application.packageName) ||
+          packagesInSections.contains(application.packageName)) continue;
+      final targetCategory =
+          _findTargetCategoryForNewApp(application.sideloaded);
+      if (targetCategory != null) {
+        await addToCategory(application, targetCategory,
+            shouldNotifyListeners: false);
+      }
+    }
+
+    if (shouldNotifyListeners) {
+      notifyListeners();
+    }
+    await _saveSnapshot();
+  }
+
+  /// The app to keep in memory for [fresh], just read from the database: the one
+  /// already there if nothing about it has changed. Its card then stays as it is
+  /// instead of being built again.
+  App _reuse(App fresh) {
+    final App? current = _applications[fresh.packageName];
+    if (current == null ||
+        current.name != fresh.name ||
+        current.version != fresh.version ||
+        current.hidden != fresh.hidden) return fresh;
+    current.sideloaded = fresh.sideloaded;
+    current.action = fresh.action;
+    // The one in memory may be newer: launching saves it without waiting.
+    current.lastLaunchedAt ??= fresh.lastLaunchedAt;
+    current.categoryOrders = {};
+    return current;
+  }
+
+  /// Reads the sections from the database and puts [apps] into them. Returns the
+  /// packages that are in at least one.
+  Future<Set<String>> _loadSections(Iterable<App> apps) async {
     Future<List<AppCategory>> appsCategoriesFuture =
         _database.getAppsCategories();
     Future<List<Category>> categoriesFuture = _database.getCategories();
     Future<List<LauncherSpacer>> spacersFuture = _database.getLauncherSpacers();
 
-    await Future.wait([
-      appsFromDatabaseFuture,
-      appsCategoriesFuture,
-      categoriesFuture,
-      spacersFuture
-    ]);
+    await Future.wait([appsCategoriesFuture, categoriesFuture, spacersFuture]);
 
-    List<App> appsFromDatabase = await appsFromDatabaseFuture;
     List<AppCategory> appsCategories = await appsCategoriesFuture;
     List<Category> categories = await categoriesFuture;
     List<LauncherSpacer> spacers = await spacersFuture;
@@ -578,10 +697,10 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
         categories.map((category) => MapEntry(category.id, category)));
     _invalidateCategoryCache();
     _invalidateApplicationsCache();
-    _applications = Map.fromEntries(appsFromDatabase
-        .where((application) =>
-            appsFromSystemByPackageName.containsKey(application.packageName))
-        .map((application) => MapEntry(application.packageName, application)));
+    _applications = {
+      for (final application in apps)
+        application.packageName: _reuse(application)
+    };
 
     _launcherSections.clear();
     _launcherSections.addAll(categories);
@@ -596,21 +715,7 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
 
-    final List<App> newApps = [];
-
     for (App application in _applications.values) {
-      Map? applicationFromSystem =
-          appsFromSystemByPackageName[application.packageName]?.$1;
-
-      if (applicationFromSystem != null) {
-        if (applicationFromSystem.containsKey('action')) {
-          application.action = applicationFromSystem['action'];
-        }
-        if (applicationFromSystem.containsKey('sideloaded')) {
-          application.sideloaded = applicationFromSystem['sideloaded'];
-        }
-      }
-
       List<AppCategory>? currentApplicationCategories =
           appsCategoriesByPackage[application.packageName];
 
@@ -624,31 +729,13 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
             }
           }
         }
-      } else if (!knownPackageNames.contains(application.packageName)) {
-        // Installed while the launcher was not running. A known app without
-        // sections was taken out of them by the user, so that one stays out.
-        newApps.add(application);
-      }
-    }
-
-    // On the very first start there are no sections yet, so this does nothing:
-    // _initDefaultCategories creates them and distributes the apps.
-    for (final application in newApps) {
-      final targetCategory =
-          _findTargetCategoryForNewApp(application.sideloaded);
-      if (targetCategory != null) {
-        await addToCategory(application, targetCategory,
-            shouldNotifyListeners: false);
       }
     }
 
     for (Category category in _categoriesById.values) {
       sortCategory(category);
     }
-
-    if (shouldNotifyListeners) {
-      notifyListeners();
-    }
+    return appsCategoriesByPackage.keys.toSet();
   }
 
   void sortCategory(Category category) {

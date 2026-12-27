@@ -43,6 +43,15 @@ class _FakeChannel extends FLauncherChannel {
   void send(Map<String, dynamic> event) => _listener!(event);
 }
 
+class _SlowChannel extends _FakeChannel {
+  final Future<List<Map<dynamic, dynamic>>> _answer;
+
+  _SlowChannel(this._answer) : super([]);
+
+  @override
+  Future<List<Map<dynamic, dynamic>>> getApplications() => _answer;
+}
+
 const _retryDelay = Duration(milliseconds: 150);
 
 Map<String, dynamic> _app(String packageName, {String version = '1', bool sideloaded = false}) =>
@@ -225,5 +234,53 @@ void main() {
     await Future<void>.delayed(_retryDelay * 4);
     expect(shown(apps), ['a', 'late']);
     expect(channel.appQueries, 2, reason: 'nothing is missing any more');
+  });
+
+  group('the next start', () {
+    /// Runs the service once, so that it saves its state, then starts it again
+    /// with a platform that has not answered yet.
+    Future<(AppsService, Completer<List<Map<dynamic, dynamic>>>)> restart(
+        List<Map<dynamic, dynamic>> installed) async {
+      final first = await start(_FakeChannel(installed));
+      await settle();
+      first.dispose();
+
+      final answer = Completer<List<Map<dynamic, dynamic>>>();
+      return (await start(_SlowChannel(answer.future)), answer);
+    }
+
+    test('shows the sections before the app list has arrived', () async {
+      await seed(['a', 'b']);
+      final installed = [_app('a'), _app('b', sideloaded: true)];
+      final (apps, answer) = await restart(installed);
+
+      expect(shown(apps), ['a', 'b']);
+      final before = apps.applications.toList();
+      expect(before.map((app) => app.sideloaded), [false, true]);
+
+      answer.complete([...installed, _app('new')]);
+      await Future<void>.delayed(const Duration(milliseconds: 1300));
+      expect(shown(apps), ['a', 'b', 'new']);
+      // Unchanged apps keep their object, so their cards are not built again.
+      expect(identical(apps.applications.first, before.first), isTrue);
+    });
+
+    test('does not flash apps that were not on the screen', () async {
+      await seed(['a', 'off']);
+      final (apps, answer) = await restart([_app('a')]);
+      expect(shown(apps), ['a']);
+      answer.complete([_app('a')]);
+      await Future<void>.delayed(const Duration(milliseconds: 1300));
+      expect(shown(apps), ['a']);
+      expect(await savedSections('off'), hasLength(1));
+    });
+
+    test('drops an app uninstalled in the meantime', () async {
+      await seed(['a', 'b']);
+      final (apps, answer) = await restart([_app('a'), _app('b')]);
+      answer.complete([_app('a')]);
+      await Future<void>.delayed(const Duration(milliseconds: 1300));
+      expect(shown(apps), ['a']);
+    });
   });
 }
