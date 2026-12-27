@@ -18,7 +18,18 @@ class RowByRowTraversalPolicy extends FocusTraversalPolicy with DirectionalFocus
       return super.inDirection(currentNode, direction);
     }
 
-    final FocusNode? nextNode = _findNextNode(scope, currentNode, direction);
+    FocusNode? nextNode = _findNextNode(scope, currentNode, direction);
+    if (nextNode != null &&
+        (direction == TraversalDirection.up || direction == TraversalDirection.down)) {
+      // Going up past a tall spacer, the previous row is hidden above the screen
+      // and the app bar is nearer. Stay within the scrolled content while it has
+      // anywhere to go. Rarely needed, hence a second pass and not a check on
+      // every node of the first.
+      final ScrollableState? content = _outermostScrollable(currentNode);
+      if (content != null && _outermostScrollable(nextNode) != content) {
+        nextNode = _findNextNode(scope, currentNode, direction, within: content) ?? nextNode;
+      }
+    }
     if (nextNode == null) {
       if (direction == TraversalDirection.left || direction == TraversalDirection.right) {
         return false;
@@ -28,6 +39,10 @@ class RowByRowTraversalPolicy extends FocusTraversalPolicy with DirectionalFocus
     nextNode.requestFocus();
     return true;
   }
+
+  /// The page a node scrolls with; a card's own row is a scrollable inside it.
+  static ScrollableState? _outermostScrollable(FocusNode node) =>
+      node.context?.findRootAncestorStateOfType<ScrollableState>();
 
   /// Single-pass equivalent of [NodeSearcher.findCandidates] followed by
   /// [NodeSearcher.findBestFocusNode], kept separate because this runs on every
@@ -40,43 +55,48 @@ class RowByRowTraversalPolicy extends FocusTraversalPolicy with DirectionalFocus
   /// computations and allocations per key press, which is exactly the kind of
   /// per-input cost a remote-driven UI cannot afford.
   FocusNode? _findNextNode(
-      FocusScopeNode scope, FocusNode currentNode, TraversalDirection direction) {
+      FocusScopeNode scope, FocusNode currentNode, TraversalDirection direction,
+      {ScrollableState? within}) {
     final Offset from = currentNode.rect.center;
     final int fromX = from.dx.round();
-    final int fromY = from.dy.round();
+    final double fromY = from.dy;
+    const double tolerance = Geometry.rowTolerance;
 
     FocusNode? best;
     int bestX = 0;
-    int bestY = 0;
-    int bestDistanceSquared = 0;
+    double bestY = 0;
+    double bestDistanceSquared = 0;
 
     for (final FocusNode node in scope.traversalDescendants) {
+      if (within != null && _outermostScrollable(node) != within) continue;
       final Offset center = node.rect.center; // Read exactly once per node.
       final int x = center.dx.round();
-      final int y = center.dy.round();
+      final double y = center.dy;
 
       // Same filtering as findCandidates(): strictly in the requested
       // direction, and for left/right also on the same row as the origin.
+      // Rows are compared with a tolerance: the zoom of the focused card shifts
+      // its centre by a few pixels, and an exact match then lost its neighbours.
       // These comparisons also exclude currentNode itself.
       switch (direction) {
         case TraversalDirection.up:
-          if (y >= fromY) continue;
+          if (fromY - y <= tolerance) continue;
           break;
         case TraversalDirection.down:
-          if (y <= fromY) continue;
+          if (y - fromY <= tolerance) continue;
           break;
         case TraversalDirection.left:
-          if (x >= fromX || y != fromY) continue;
+          if (x >= fromX || (y - fromY).abs() > tolerance) continue;
           break;
         case TraversalDirection.right:
-          if (x <= fromX || y != fromY) continue;
+          if (x <= fromX || (y - fromY).abs() > tolerance) continue;
           break;
       }
 
       final int dx = x - fromX;
-      final int dy = y - fromY;
+      final double dy = y - fromY;
       // Squared distance: same ordering as the sqrt the original compared on.
-      final int distanceSquared = dx * dx + dy * dy;
+      final double distanceSquared = dx * dx + dy * dy;
 
       if (best == null) {
         best = node;
@@ -91,10 +111,10 @@ class RowByRowTraversalPolicy extends FocusTraversalPolicy with DirectionalFocus
       bool challengerWins;
       switch (direction) {
         case TraversalDirection.up:
-          challengerWins = y > bestY;
+          challengerWins = y - bestY > tolerance;
           break;
         case TraversalDirection.down:
-          challengerWins = y < bestY;
+          challengerWins = bestY - y > tolerance;
           break;
         case TraversalDirection.left:
           challengerWins = x > bestX;
@@ -104,7 +124,9 @@ class RowByRowTraversalPolicy extends FocusTraversalPolicy with DirectionalFocus
           break;
       }
 
-      if (!challengerWins && y == bestY && distanceSquared < bestDistanceSquared) {
+      if (!challengerWins &&
+          (y - bestY).abs() <= tolerance &&
+          distanceSquared < bestDistanceSquared) {
         challengerWins = true;
       }
 
@@ -183,12 +205,16 @@ List<FocusNode> toFocusNodes(List<CandidateNode> nodes) => nodes.map((e) => e.no
 /// A few extension methods to the [FocusNode] to be able to compare their
 /// respective position easily.
 extension Geometry on FocusNode {
+  /// Vertical tolerance to account for focus card zoom animations (1.1x - 1.15x),
+  /// outline borders, and subpixel rendering variance on TV panels.
+  static const double rowTolerance = 16.0;
+
   bool isBelow(FocusNode other) {
-    return rect.center.dy.round() > other.rect.center.dy.round();
+    return (rect.center.dy - other.rect.center.dy) > rowTolerance;
   }
 
   bool isBelowOrEquals(FocusNode other) {
-    return rect.center.dy.round() >= other.rect.center.dy.round();
+    return (rect.center.dy - other.rect.center.dy) >= -rowTolerance;
   }
 
   bool isRightTo(FocusNode other) {
@@ -208,15 +234,15 @@ extension Geometry on FocusNode {
   }
 
   bool isAbove(FocusNode other) {
-    return rect.center.dy.round() < other.rect.center.dy.round();
+    return (other.rect.center.dy - rect.center.dy) > rowTolerance;
   }
 
   bool isAboveOrEquals(FocusNode other) {
-    return rect.center.dy.round() <= other.rect.center.dy.round();
+    return (other.rect.center.dy - rect.center.dy) >= -rowTolerance;
   }
 
   bool isOnTheSameRow(FocusNode other) {
-    return rect.center.dy.round() == other.rect.center.dy.round();
+    return (rect.center.dy - other.rect.center.dy).abs() <= rowTolerance;
   }
 
   double distance(FocusNode other) {
