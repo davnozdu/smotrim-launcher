@@ -5,7 +5,6 @@ on:
     branches:
       - master
       - main
-      - 'audit/lifecycle-check-20260930'
     tags:
       - 'v*'
   workflow_dispatch:
@@ -44,17 +43,24 @@ jobs:
       # not reach the field. Analyze fails the job on errors (warnings and infos
       # are reported but tolerated).
       #
-      # Scoped to lib/ on purpose: test/ does not currently analyze or run at
-      # all. It needs mockito/drift code generation that is not declared in
-      # dev_dependencies, and test/mocks.dart still imports a
-      # providers/network_service.dart that no longer exists. Restoring the
-      # suite is worth doing, but it cannot gate a release until it does.
+      # Scoped to lib/ on purpose: much of test/ does not compile. It needs
+      # mockito code generation, and test/mocks.dart still imports a
+      # providers/network_service.dart that no longer exists. The files that need
+      # none of that are run in the step below.
       - name: Analyze
         run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
 
-      - name: Run database and focus traversal tests
-        if: startsWith(github.ref, 'refs/heads/audit/')
-        run: flutter test test/database_test.dart test/custom_traversal_policy_test.dart test/providers/tv_inputs_service_lifecycle_test.dart
+      - name: Test
+        run: >
+          flutter test
+          test/database_test.dart
+          test/custom_traversal_policy_test.dart
+          test/network_events_test.dart
+          test/providers/apps_service_package_events_test.dart
+          test/providers/hotel_mode_lockout_test.dart
+          test/providers/tv_inputs_service_lifecycle_test.dart
+          test/providers/update_service_test.dart
+          test/widgets/home_navigation_test.dart
 
       - name: Decode keystore (release signing)
         id: keystore
@@ -81,7 +87,7 @@ jobs:
       # refuses a lower versionCode and the in-app updater never offers one.
       # The base clears every code shipped so far, 9200 included.
       - name: Build release APK (signed)
-        if: steps.keystore.outputs.signed == 'true' && !startsWith(github.ref, 'refs/heads/audit/')
+        if: steps.keystore.outputs.signed == 'true'
         run: |
           VC=$((10000 + GITHUB_RUN_NUMBER))
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
@@ -96,7 +102,7 @@ jobs:
           fi
 
       - name: Build debug APK (unsigned fallback)
-        if: steps.keystore.outputs.signed == 'false' || startsWith(github.ref, 'refs/heads/audit/')
+        if: steps.keystore.outputs.signed == 'false'
         run: flutter build apk --debug
 
       - name: Prepare release assets
@@ -120,6 +126,10 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+      # A tag with a hyphen (v1.6.0-beta.1) is a beta. The in-app updater reads
+      # releases/latest, which GitHub never points at a pre-release, so a beta
+      # reaches only those who install it by hand. They get the next stable
+      # release as usual: its versionCode is higher.
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -128,3 +138,5 @@ jobs:
             dist/smotrim-launcher.apk
             dist/latest.json
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ !contains(github.ref_name, '-') }}
