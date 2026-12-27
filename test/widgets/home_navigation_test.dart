@@ -101,7 +101,8 @@ void main() {
   Future<void> pumpHome(WidgetTester tester, List<LauncherSection> sections,
       {Map<String, Object> settingsValues = const {},
       Map<String, Object>? network,
-      bool closable = false}) async {
+      bool closable = false,
+      Size startSize = const Size(1920, 1080)}) async {
     platformCalls = [];
     for (final name in ['method', 'method_bg']) {
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -112,7 +113,7 @@ void main() {
     }
     // As in main().
     FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
-    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.physicalSize = startSize;
     tester.view.devicePixelRatio = 2; // 960x540 dp, a 1080p TV
     addTearDown(tester.view.reset);
     // The test font is far wider than the real one and overflows the menu.
@@ -302,6 +303,23 @@ void main() {
       }
       expect(frames, lessThanOrEqualTo(2));
     }
+    await close(tester);
+  });
+
+  // The saved home screen is ready before Android has laid out the window. The
+  // focused card was then centered in a window of no size, and the screen came
+  // up scrolled down.
+  testWidgets('the start shows the top of the screen', (tester) async {
+    await pumpHome(tester, [_section(1, CategoryType.row, 2), _section(2, CategoryType.grid, 30)],
+        startSize: Size.zero);
+    tester.view.physicalSize = const Size(1920, 1080);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(focused(), 's1.a0');
+    final scroll = tester.state<ScrollableState>(find
+        .descendant(of: find.byType(CustomScrollView), matching: find.byType(Scrollable))
+        .first);
+    expect(scroll.position.pixels, 0);
     await close(tester);
   });
 

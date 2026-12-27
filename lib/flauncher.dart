@@ -115,6 +115,10 @@ class _FLauncherState extends State<FLauncher> {
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
                 child: Consumer2<AppsService, HotelModeService>(
                   builder: (context, appsService, hotel, _) {
+                    // Android has not laid out the window yet. Nothing can be
+                    // seen, and the first card would scroll itself to the middle
+                    // of a screen without a size.
+                    if (MediaQuery.sizeOf(context).isEmpty) return const SizedBox();
                     if (appsService.initialized) {
                       if (!_firstFrameDone) {
                         WidgetsBinding.instance.addPostFrameCallback((_) {
