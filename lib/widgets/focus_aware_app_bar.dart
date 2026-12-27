@@ -1,3 +1,4 @@
+import 'package:flauncher/widgets/focusable_icon_button.dart';
 import 'package:flauncher/widgets/settings/settings_panel.dart';
 import 'package:flauncher/widgets/settings/inputs_panel.dart';
 import 'package:flauncher/providers/tv_inputs_service.dart';
@@ -82,12 +83,12 @@ class FocusAwareAppBarState extends State<FocusAwareAppBar>
             mainAxisSize: MainAxisSize.min,
             children: [
               // Settings button (moved to left side)
-              _FocusableIconButton(
+              FocusableIconButton(
                 icon: Icons.settings_outlined,
                 focusNode: _settingsFocusNode,
                 onPressed: () => showDialog(context: context, builder: (_) => const SettingsPanel()),
               ),
-              // Network availability indicator next to the gear.
+              // Network state next to the gear; opens the system Wi-Fi settings.
               const NetworkStatusIcon(),
               Selector<SettingsService, bool>(
                 selector: (_, settings) => settings.showInputsWidgetInStatusBar,
@@ -99,7 +100,7 @@ class FocusAwareAppBarState extends State<FocusAwareAppBar>
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               const SizedBox(width: 16),
-                              _FocusableIconButton(
+                              FocusableIconButton(
                                 icon: Icons.tv_outlined,
                                 focusNode: _inputsFocusNode,
                                 onPressed: () => showDialog(
@@ -172,57 +173,6 @@ class FocusAwareAppBarState extends State<FocusAwareAppBar>
               ),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Reusable focusable icon button with consistent outline focus indicator
-class _FocusableIconButton extends StatefulWidget {
-  final IconData icon;
-  final VoidCallback onPressed;
-  final FocusNode? focusNode;
-
-  const _FocusableIconButton({required this.icon, required this.onPressed, this.focusNode});
-
-  @override
-  State<_FocusableIconButton> createState() => _FocusableIconButtonState();
-}
-
-class _FocusableIconButtonState extends State<_FocusableIconButton> {
-  bool _focused = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return Actions(
-      actions: <Type, Action<Intent>>{
-        ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => widget.onPressed()),
-        ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(onInvoke: (_) => widget.onPressed()),
-      },
-      child: Focus(
-        focusNode: widget.focusNode,
-        onFocusChange: (hasFocus) => setState(() => _focused = hasFocus),
-        child: InkWell(
-          onTap: widget.onPressed,
-          borderRadius: BorderRadius.circular(8),
-          child: Container(
-            padding: const EdgeInsets.all(4),  // Match network indicator padding
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              border: _focused
-                ? Border.all(color: Theme.of(context).colorScheme.primary, width: 2)
-                : null,
-              boxShadow: _focused
-                ? const [BoxShadow(color: Colors.black54, blurRadius: 8, spreadRadius: 1)]
-                : null,
-            ),
-            child: Icon(widget.icon,
-              shadows: const [
-                Shadow(color: Colors.black54, blurRadius: 8, offset: Offset(0, 2))
-              ],
-            ),
-          ),
         ),
       ),
     );
