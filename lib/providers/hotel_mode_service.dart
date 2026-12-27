@@ -8,6 +8,7 @@
  * (at your option) any later version.
  */
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -43,7 +44,16 @@ class HotelModeService extends ChangeNotifier {
   final SharedPreferences _prefs;
   final FLauncherChannel _channel;
 
+  /// End of the current lockout on the [_uptime] clock; 0 when there is none.
+  int _lockedUntil = 0;
+  Timer? _lockoutTimer;
+
   HotelModeService(this._prefs, this._channel) {
+    // The clock starts over with the process, so the old deadline means nothing
+    // now. Serve the lockout again in full: it used to be dropped here, and a
+    // restart gave a guest the next five guesses at once.
+    if ((_prefs.getInt(_kLockoutUntil) ?? 0) != 0) _startLockout();
+
     // Re-assert the kiosk on launch if it was active (native re-asserts on
     // resume too; this also re-applies the policy after an app update).
     if (enabled) {
@@ -113,18 +123,25 @@ class HotelModeService extends ChangeNotifier {
   }
 
   Duration get lockoutRemaining {
-    final until = _prefs.getInt(_kLockoutUntil) ?? 0;
-    if (until == 0) return Duration.zero;
-
     // Measured against the monotonic clock: wall-clock deadlines are trivially
     // skipped by changing the device's time.
-    final elapsed = _elapsedRealtime();
-    final ms = until - elapsed;
-    if (ms <= 0) return Duration.zero;
-    // A reboot resets the monotonic clock, which would otherwise leave a
-    // deadline in the far "future" and lock the admin out permanently.
-    if (ms > _lockoutDuration.inMilliseconds) return Duration.zero;
-    return Duration(milliseconds: ms);
+    final ms = _lockedUntil - _elapsedRealtime();
+    return ms <= 0 ? Duration.zero : Duration(milliseconds: ms);
+  }
+
+  /// The saved value only says that a lockout is being served; it is removed
+  /// once it is over.
+  Future<void> _startLockout() async {
+    _lockedUntil = _elapsedRealtime() + _lockoutDuration.inMilliseconds;
+    _lockoutTimer?.cancel();
+    _lockoutTimer = Timer(_lockoutDuration, () => _prefs.remove(_kLockoutUntil));
+    await _prefs.setInt(_kLockoutUntil, 1);
+  }
+
+  @override
+  void dispose() {
+    _lockoutTimer?.cancel();
+    super.dispose();
   }
 
   /// Milliseconds since process start — monotonic and immune to clock changes.
@@ -185,8 +202,7 @@ class HotelModeService extends ChangeNotifier {
     final fails = (_prefs.getInt(_kFails) ?? 0) + 1;
     if (fails >= _maxFails) {
       await _prefs.setInt(_kFails, 0);
-      await _prefs.setInt(
-          _kLockoutUntil, _elapsedRealtime() + _lockoutDuration.inMilliseconds);
+      await _startLockout();
     } else {
       await _prefs.setInt(_kFails, fails);
     }

@@ -185,7 +185,7 @@ class FLauncherChannel {
 
           if (arguments is Map) {
             listener(arguments.cast<String, dynamic>());
-          } else if (name == "NETWORK_LOST") {
+          } else if (name == "NETWORK_UNAVAILABLE") {
             listener(const {"networkAccess": false, "internetAccess": false});
           }
         },

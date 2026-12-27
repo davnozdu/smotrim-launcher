@@ -524,9 +524,18 @@ public class MainActivity extends FlutterActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        _resumed = true;
         maybeReenterHotelLock();
         maybeHotelAutoLaunch();
         maybeAutostartPlayer();
+    }
+
+    private boolean _resumed = false;
+
+    @Override
+    protected void onPause() {
+        _resumed = false;
+        super.onPause();
     }
 
     // ===================== Режим отеля (Device Owner / kiosk) =====================
@@ -558,6 +567,9 @@ public class MainActivity extends FlutterActivity {
             IntentFilter home = new IntentFilter(Intent.ACTION_MAIN);
             home.addCategory(Intent.CATEGORY_HOME);
             home.addCategory(Intent.CATEGORY_DEFAULT);
+            // Runs on every start while the mode is on, and each call would add
+            // one more entry.
+            dpm.clearPackagePersistentPreferredActivities(admin, getPackageName());
             dpm.addPersistentPreferredActivity(admin, home, new ComponentName(this, MainActivity.class));
 
             // Hide Google Play and block what destabilises a kiosk.
@@ -592,6 +604,9 @@ public class MainActivity extends FlutterActivity {
             ComponentName admin = HotelAdminReceiver.getComponentName(this);
             if (dpm != null && dpm.isDeviceOwnerApp(getPackageName())) {
                 try { dpm.setLockTaskPackages(admin, new String[]{}); } catch (Exception ignored) {}
+                // Otherwise HOME stays pinned to this launcher for good, with no
+                // way to pick another one in the system settings.
+                try { dpm.clearPackagePersistentPreferredActivities(admin, getPackageName()); } catch (Exception ignored) {}
                 trySetHidden(dpm, admin, "com.android.vending", false);
                 clearRestriction(dpm, admin, UserManager.DISALLOW_FACTORY_RESET);
                 clearRestriction(dpm, admin, UserManager.DISALLOW_SAFE_BOOT);
@@ -662,7 +677,12 @@ public class MainActivity extends FlutterActivity {
         try {
             DevicePolicyManager dpm = (DevicePolicyManager) getSystemService(Context.DEVICE_POLICY_SERVICE);
             if (dpm == null || !dpm.isDeviceOwnerApp(getPackageName())) return false;
-            dpm.wipeData(0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                // wipeData throws here for apps targeting Android 14 and later.
+                dpm.wipeDevice(0);
+            } else {
+                dpm.wipeData(0);
+            }
             return true;
         } catch (Exception e) {
             e.printStackTrace();
@@ -714,7 +734,19 @@ public class MainActivity extends FlutterActivity {
         // Only right after a real boot — so returning to HOME later (or the
         // launcher being recreated) doesn't keep re-launching the player.
         if (android.os.SystemClock.elapsedRealtime() > 120000) return;
-        if (!isPlayerAutostartEnabled()) return;
+        // The query starts the player's process and waits for it. On the main
+        // thread that froze the home screen for as long, right after boot, when
+        // the box is at its slowest.
+        new Thread(() -> {
+            if (!isPlayerAutostartEnabled()) return;
+            runOnUiThread(() -> {
+                // Unless the user has opened something else in the meantime.
+                if (_resumed) startPlayer();
+            });
+        }, "player-autostart").start();
+    }
+
+    private void startPlayer() {
         try {
             PackageManager pm = getPackageManager();
             Intent intent = pm.getLeanbackLaunchIntentForPackage(PLAYER_PACKAGE);
@@ -1347,7 +1379,11 @@ public class MainActivity extends FlutterActivity {
                 for (StatusBarNotification sbn : sbns) {
                     if (sbn.isClearable()) {
                         String pkg = sbn.getPackageName();
-                        counts.put(pkg, counts.getOrDefault(pkg, 0) + 1);
+                        // Not getOrDefault: it needs Android 7, and on 5 and 6
+                        // the resulting NoSuchMethodError is not an Exception,
+                        // so the catch below let it take the launcher down.
+                        Integer count = counts.get(pkg);
+                        counts.put(pkg, count == null ? 1 : count + 1);
                     }
                 }
                 for (Map.Entry<String, Integer> entry : counts.entrySet()) {

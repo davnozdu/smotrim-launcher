@@ -96,10 +96,7 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
 
   /// When to query again while known apps are missing (a partial list right
   /// after boot).
-  static const List<Duration> _missingAppsRetryDelays = [
-    Duration(seconds: 30),
-    Duration(minutes: 2),
-  ];
+  final List<Duration> _missingAppsRetryDelays;
 
   List<LauncherSection> _launcherSections = List.empty(growable: true);
   Map<String, App> _applications = Map();
@@ -218,7 +215,14 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
       .map((category) => category.unmodifiable())
       .toList(growable: false);
 
-  AppsService(this._fLauncherChannel, this._database) {
+  AppsService(
+    this._fLauncherChannel,
+    this._database, {
+    List<Duration> missingAppsRetryDelays = const [
+      Duration(seconds: 30),
+      Duration(minutes: 2),
+    ],
+  })  : _missingAppsRetryDelays = missingAppsRetryDelays {
     WidgetsBinding.instance.addObserver(this);
     _init();
   }
@@ -410,9 +414,19 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     _missingAppsRetryTimer = Timer(_missingAppsRetryDelays[attempt], () async {
-      await _enqueue(_refreshState);
+      await _enqueue(_retryMissingApps);
       _scheduleMissingAppsRetry(attempt + 1);
     });
+  }
+
+  /// Rebuilds the home screen only if a missing app has turned up. Usually none
+  /// has (a disabled app is missing on every start), and a rebuild would undo a
+  /// card move the user is in the middle of.
+  Future<void> _retryMissingApps() async {
+    final appsFromSystem = await _fLauncherChannel.getApplications();
+    final bool found = appsFromSystem
+        .any((app) => _missingPackageNames.contains(app['packageName']));
+    if (found && !_disposed) await _refreshState(appsFromSystem: appsFromSystem);
   }
 
   /// Deletes the apps still missing after the retries that PackageManager
@@ -499,13 +513,15 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
     await prefs.setBool(_favoritesFirstMigrationKey, true);
   }
 
-  Future<void> _refreshState({bool shouldNotifyListeners = true}) async {
+  Future<void> _refreshState({
+    bool shouldNotifyListeners = true,
+    List<Map<dynamic, dynamic>>? appsFromSystem,
+  }) async {
     // What the launcher knew before this query: telling a new app from a known
     // one that is in no section depends on it. Asking now also opens the
     // database while the platform is still collecting the app list.
     final Future<List<App>> knownAppsFuture = _database.getApplications();
-    List<Map<dynamic, dynamic>> appsFromSystem =
-        await _fLauncherChannel.getApplications();
+    appsFromSystem ??= await _fLauncherChannel.getApplications();
     Iterable<MapEntry<String, (Map, AppsCompanion)>> appEntries =
         appsFromSystem.map((appFromSystem) => new MapEntry(
             appFromSystem['packageName'],
@@ -967,76 +983,6 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
       ));
     }
     await _database.replaceAppsCategories(orderedAppCategories);
-    notifyListeners();
-  }
-
-  Future<void> moveAppToAdjacentCategory(
-      App app, Category currentCategory, AxisDirection direction) async {
-    // Match on id, not identity: the public `categories` getter hands out
-    // unmodifiable copies and Category does not override ==, so indexOf() on a
-    // caller-supplied category silently found nothing.
-    int currentSectionIndex = _launcherSections.indexWhere((section) =>
-        section is Category && section.id == currentCategory.id);
-    if (currentSectionIndex == -1) {
-      return;
-    }
-
-    Category? targetCategory;
-
-    // Find next valid category (skip spacers)
-    if (direction == AxisDirection.down) {
-      for (int i = currentSectionIndex + 1; i < _launcherSections.length; i++) {
-        if (_launcherSections[i] is Category) {
-          targetCategory = _launcherSections[i] as Category;
-          break;
-        }
-      }
-    } else if (direction == AxisDirection.up) {
-      for (int i = currentSectionIndex - 1; i >= 0; i--) {
-        if (_launcherSections[i] is Category) {
-          targetCategory = _launcherSections[i] as Category;
-          break;
-        }
-      }
-    }
-
-    if (targetCategory == null) {
-      return;
-    }
-
-    // Remove from current
-    await removeFromCategory(app, currentCategory);
-
-    // Set pending focus package so AppCard can reclaim focus and reorder mode
-    _pendingReorderFocusPackage = app.packageName;
-
-    // Add to target
-    // DB Insert Logic
-    // 1. Get current items in target
-    List<App> targetApps = targetCategory.applications;
-
-    // 2. Adjust local list
-    if (direction == AxisDirection.down) {
-      targetApps.insert(0, app); // Insert at top
-    } else {
-      targetApps.add(app); // Insert at bottom
-    }
-
-    // 3. Update orders for all items in target category
-    List<AppsCategoriesCompanion> orderedAppCategories = [];
-    for (int i = 0; i < targetApps.length; ++i) {
-      App a = targetApps[i];
-      a.categoryOrders[targetCategory.id] = i; // Update local map
-      orderedAppCategories.add(AppsCategoriesCompanion(
-        categoryId: Value(targetCategory.id),
-        appPackageName: Value(a.packageName),
-        order: Value(i),
-      ));
-    }
-
-    // 4. Batch DB update
-    await _database.replaceAppsCategories(orderedAppCategories);
-
     notifyListeners();
   }
 

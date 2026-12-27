@@ -41,6 +41,8 @@ class UpdateService extends ChangeNotifier {
       "https://github.com/$_owner/$_repo/releases/latest/download/$_apkAsset";
 
   static const String _lastCheckKey = "update_last_check_ms";
+  static const String _knownCodeKey = "update_known_version_code";
+  static const String _knownNameKey = "update_known_version_name";
   static const Duration _checkInterval = Duration(hours: 24);
   // Connection timeouts only cover the handshake. On a flaky hotel network a
   // connection can be established and then stall forever, which used to pin the
@@ -101,9 +103,32 @@ class UpdateService extends ChangeNotifier {
   Future<void> maybeCheckForUpdate({bool force = false}) async {
     final lastCheck = _sharedPreferences.getInt(_lastCheckKey) ?? 0;
     final elapsed = DateTime.now().millisecondsSinceEpoch - lastCheck;
-    if (!force && elapsed < _checkInterval.inMilliseconds) return;
+    if (!force && elapsed < _checkInterval.inMilliseconds) {
+      await _restoreKnownUpdate();
+      return;
+    }
     await checkForUpdate();
   }
+
+  /// Offers the update found by an earlier check. The launcher is restarted more
+  /// often than it checks, and each restart used to hide the prompt for the rest
+  /// of the day.
+  Future<void> _restoreKnownUpdate() async {
+    final knownCode = _sharedPreferences.getInt(_knownCodeKey) ?? 0;
+    if (_status != UpdateStatus.idle || knownCode == 0) return;
+    try {
+      final currentCode = await _currentVersionCode();
+      if (knownCode > currentCode && _status == UpdateStatus.idle) {
+        _latestVersionName = _sharedPreferences.getString(_knownNameKey);
+        _setStatus(UpdateStatus.available);
+      }
+    } catch (e) {
+      debugPrint("Restoring the known update failed: $e");
+    }
+  }
+
+  static Future<int> _currentVersionCode() async =>
+      int.tryParse((await PackageInfo.fromPlatform()).buildNumber) ?? 0;
 
   Future<void> checkForUpdate() async {
     if (_disposed || _status == UpdateStatus.downloading ||
@@ -119,10 +144,10 @@ class UpdateService extends ChangeNotifier {
         return;
       }
 
-      final packageInfo = await PackageInfo.fromPlatform();
-      final currentCode = int.tryParse(packageInfo.buildNumber) ?? 0;
+      await _sharedPreferences.setInt(_knownCodeKey, latest.versionCode);
+      await _sharedPreferences.setString(_knownNameKey, latest.versionName);
 
-      if (latest.versionCode > currentCode) {
+      if (latest.versionCode > await _currentVersionCode()) {
         _latestVersionName = latest.versionName;
         _expectedSha256 = latest.sha256;
         _setStatus(UpdateStatus.available);
