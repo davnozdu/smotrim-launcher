@@ -121,7 +121,7 @@ public class MainActivity extends FlutterActivity {
 
         new MethodChannel(messenger, METHOD_CHANNEL).setMethodCallHandler((call, result) -> {
             switch (call.method) {
-                case "getApplications" -> result.success(getApplications());
+                case "getApplications" -> result.success(getApplications(false));
                 case "getUninstalledPackages" -> result.success(getUninstalledPackages(call.arguments()));
                 case "getApplicationBanner" -> result.success(getApplicationBanner(call.arguments()));
                 case "getApplicationIcon" -> result.success(getApplicationIcon(call.arguments()));
@@ -189,6 +189,8 @@ public class MainActivity extends FlutterActivity {
                             case "getApplicationBanner" -> result.success(getApplicationBanner(call.arguments()));
                             case "getApplicationIcon" -> result.success(getApplicationIcon(call.arguments()));
                             case "getActiveNetworkInformation" -> result.success(getActiveNetworkInformation());
+                            case "getTvInputs" -> result.success(getTvInputs());
+                            case "enableHotelMode" -> result.success(enableHotelMode(call.arguments()));
                             case "getDailyDataUsage" -> reportDataUsage(getDailyDataUsage(), result);
                             case "getWeeklyDataUsage" -> reportDataUsage(getWeeklyDataUsage(), result);
                             case "getMonthlyDataUsage" -> reportDataUsage(getMonthlyDataUsage(), result);
@@ -208,7 +210,7 @@ public class MainActivity extends FlutterActivity {
                 .setMethodCallHandler((call, result) -> {
                     try {
                         if ("getApplications".equals(call.method)) {
-                            result.success(getApplications());
+                            result.success(getApplications(Boolean.TRUE.equals(call.arguments)));
                         } else {
                             result.notImplemented();
                         }
@@ -300,10 +302,23 @@ public class MainActivity extends FlutterActivity {
         }
     }
 
-    private List<Map<String, Serializable>> getApplications() {
+    // Below normal, so that the interface goes first, but above
+    // THREAD_PRIORITY_BACKGROUND: Android gives that group next to no time while
+    // the box is busy, and right after boot the query might never finish.
+    private static final int BACKGROUND_QUERY_PRIORITY = 5;
+
+    /**
+     * @param background the home screen is already in use, so this must not get
+     *                   in its way; otherwise the user is waiting for the answer
+     */
+    private List<Map<String, Serializable>> getApplications(boolean background) {
         // Its own pool, shut down before returning: this method blocks waiting on
         // the tasks it submits, so it must never share a pool with its caller.
-        ExecutorService executor = Executors.newFixedThreadPool(4);
+        ExecutorService executor = Executors.newFixedThreadPool(background ? 2 : 4, task ->
+                new Thread(() -> {
+                    if (background) android.os.Process.setThreadPriority(BACKGROUND_QUERY_PRIORITY);
+                    task.run();
+                }, "app-list"));
         try {
             return getApplications(executor);
         } finally {
@@ -607,7 +622,8 @@ public class MainActivity extends FlutterActivity {
             }
 
             getSharedPreferences(HOTEL_PREFS, MODE_PRIVATE).edit().putBoolean(HOTEL_ACTIVE, true).apply();
-            startLockTaskSafely();
+            // This may be a background thread; see the heavy channel.
+            runOnUiThread(this::startLockTaskSafely);
             return true;
         } catch (Exception e) {
             e.printStackTrace();

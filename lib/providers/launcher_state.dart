@@ -35,7 +35,11 @@ class LauncherState extends ChangeNotifier
   bool  get isDefaultLauncher => _isDefaultLauncher;
   bool  get launcherVisible => _launcherVisible;
 
-  LauncherState() : _isDefaultLauncher = false, _launcherVisible = true;
+  /// Whether Back may close the launcher when it is not the home app.
+  final bool _closable;
+
+  LauncherState({bool closable = !kDebugMode})
+      : _closable = closable, _isDefaultLauncher = false, _launcherVisible = true;
 
   void toggleLauncherVisibility() {
     _launcherVisible = !_launcherVisible;
@@ -54,7 +58,7 @@ class LauncherState extends ChangeNotifier
     notifyListeners();
   }
 
-  void handleBackNavigation(BuildContext context) {
+  Future<void> handleBackNavigation(BuildContext context) async {
     if (_suppressBackUntil != null && DateTime.now().isBefore(_suppressBackUntil!)) {
       _suppressBackUntil = null;
       return;
@@ -63,8 +67,21 @@ class LauncherState extends ChangeNotifier
     LauncherState launcherState = context.read<LauncherState>();
     SettingsService settingsService = context.read<SettingsService>();
 
-    if (kDebugMode || launcherState.isDefaultLauncher) {
+    // Not the home app as far as we know -- but the answer may still be on its
+    // way, or the user has made it the home app since. Closing the launcher then
+    // meant starting it from scratch, so ask before doing that.
+    if (_closable && !launcherState.isDefaultLauncher) {
+      try {
+        await launcherState.refresh(appsService);
+      } catch (e) {
+        debugPrint("Could not tell whether this is the home app: $e");
+        return;
+      }
+    } else {
       launcherState.refresh(appsService);
+    }
+
+    if (!_closable || launcherState.isDefaultLauncher) {
       String action = settingsService.backButtonAction;
 
       switch (action) {

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flauncher/flauncher_channel.dart';
 import 'package:flauncher/providers/update_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -31,6 +33,22 @@ void main() {
   test('an update that has been installed is not', () async {
     final service = await restart(knownCode: 10136);
     expect(service.updateAvailable, isFalse);
+    service.dispose();
+  });
+
+  testWidgets('the first check waits until the start is over', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = (await tester.runAsync(SharedPreferences.getInstance))!;
+    var requests = 0;
+    final service = HttpOverrides.runZoned(() => UpdateService(prefs, FLauncherChannel()),
+        createHttpClient: (_) {
+      requests++;
+      throw const SocketException('no network');
+    });
+    await tester.pump(const Duration(seconds: 20));
+    expect(requests, 0);
+    await tester.pump(const Duration(seconds: 20));
+    expect(requests, 1);
     service.dispose();
   });
 }

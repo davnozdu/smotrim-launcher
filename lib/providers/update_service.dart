@@ -54,10 +54,16 @@ class UpdateService extends ChangeNotifier {
 
   final SharedPreferences _sharedPreferences;
   final FLauncherChannel _channel;
+  // Not during the start: the box is busy then, and after a boot there is often
+  // no network yet, which put the check off until the next periodic one.
+  static const Duration _startupDelay = Duration(seconds: 30);
+
+  Timer? _startupTimer;
   Timer? _periodicTimer;
   bool _disposed = false;
 
   UpdateService(this._sharedPreferences, this._channel) {
+    _startupTimer = Timer(_startupDelay, maybeCheckForUpdate);
     // Re-check periodically so the daily check still happens on a TV that
     // stays powered on for days without the launcher process restarting.
     _periodicTimer = Timer.periodic(const Duration(hours: 6), (_) => maybeCheckForUpdate());
@@ -66,6 +72,7 @@ class UpdateService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _startupTimer?.cancel();
     _periodicTimer?.cancel();
     super.dispose();
   }

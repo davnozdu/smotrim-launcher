@@ -40,6 +40,7 @@ class FLauncherChannel {
   // were loaded on the Android main thread for the next minutes.
   static const _appsChannel = MethodChannel('cz.smotrim.launcher/method_apps');
   static const Duration _appsTimeout = Duration(seconds: 12);
+  static const Duration _backgroundAppsTimeout = Duration(seconds: 60);
 
   // When the background channel last let us down. Calls go straight to the
   // main channel for a while after that, so a broken background path costs one
@@ -61,18 +62,30 @@ class FLauncherChannel {
   static void _markHeavyChannelFailed() =>
       _heavyChannelFailedAt = DateTime.now();
 
+  // How many calls the background channel has answered.
+  static int _heavyAnswers = 0;
+
   /// Invokes [method] on the background channel, falling back to the main one
-  /// on error *or* on timeout.
+  /// on error, or if the channel stays silent.
+  ///
+  /// Silent, not slow: the calls wait in line there. Right after boot a screen
+  /// full of icons takes longer than the timeout, and moving the rest of them to
+  /// the main thread froze the remote just when the user wanted to use it.
   static Future<T> _heavy<T>(String method, [dynamic arguments]) async {
     if (_heavyChannelUsable) {
-      try {
-        return await _heavyChannel
-            .invokeMethod<T>(method, arguments)
-            .timeout(_heavyTimeout) as T;
-      } catch (e) {
-        debugPrint("Background channel unusable ($method: $e); "
-            "falling back to the main channel for a while.");
-        _markHeavyChannelFailed();
+      final Future<T?> call = _heavyChannel.invokeMethod<T>(method, arguments);
+      call.then((_) => _heavyAnswers++, onError: (_) {});
+      while (true) {
+        final int answersBefore = _heavyAnswers;
+        try {
+          return await call.timeout(_heavyTimeout) as T;
+        } catch (e) {
+          if (e is TimeoutException && _heavyAnswers != answersBefore) continue;
+          debugPrint("Background channel unusable ($method: $e); "
+              "falling back to the main channel for a while.");
+          _markHeavyChannelFailed();
+          break;
+        }
       }
     }
     return await _methodChannel.invokeMethod<T>(method, arguments) as T;
@@ -81,12 +94,20 @@ class FLauncherChannel {
   static const _networkEventChannel = EventChannel('cz.smotrim.launcher/event_network');
   static const _notificationsEventChannel = EventChannel('cz.smotrim.launcher/event_notifications');
 
-  Future<List<Map<dynamic, dynamic>>> getApplications() async {
+  /// The installed apps. With [background] the home screen is already in use:
+  /// the query then gives way to it, may take its time, and rather fails than
+  /// moves to the main thread, where it would block the remote for seconds.
+  Future<List<Map<dynamic, dynamic>>> getApplications({bool background = false}) async {
+    if (background) {
+      return (await _appsChannel
+          .invokeListMethod<Map<dynamic, dynamic>>("getApplications", true)
+          .timeout(_backgroundAppsTimeout))!;
+    }
     // On the very first start the home screen has nothing to show until this
     // answers. It must never be able to wait forever.
     try {
       final applications = await _appsChannel
-          .invokeListMethod<Map<dynamic, dynamic>>("getApplications")
+          .invokeListMethod<Map<dynamic, dynamic>>("getApplications", false)
           .timeout(_appsTimeout);
       if (applications != null) return applications;
     } catch (e) {
@@ -139,7 +160,8 @@ class FLauncherChannel {
 
   /// Enables hotel-mode kiosk pinned to [allowedPackages] (Device Owner only).
   Future<bool> enableHotelMode(List<String> allowedPackages) async =>
-      await _methodChannel.invokeMethod('enableHotelMode', allowedPackages) ?? false;
+      // A dozen device policy calls, repeated on every start.
+      await _heavy<bool>('enableHotelMode', allowedPackages);
 
   Future<bool> disableHotelMode() async =>
       await _methodChannel.invokeMethod('disableHotelMode') ?? false;
@@ -245,7 +267,7 @@ class FLauncherChannel {
 
   Future<List<Map<dynamic, dynamic>>> getTvInputs() async {
     try {
-      final List<dynamic> inputs = await _methodChannel.invokeMethod("getTvInputs");
+      final inputs = await _heavy<List<dynamic>>("getTvInputs");
       return inputs.cast<Map<dynamic, dynamic>>();
     } catch (_) {
       return [];

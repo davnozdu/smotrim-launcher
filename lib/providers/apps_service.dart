@@ -80,6 +80,10 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
   // something is wrong — and showing a partly-populated launcher is strictly
   // better than showing one that never loads.
   static const Duration _initTimeout = Duration(seconds: 20);
+  static const Duration _backgroundRefreshTimeout = Duration(seconds: 90);
+
+  // The app list could not be read, and the home screen shows saved data.
+  bool _refreshPending = false;
 
   bool _initialized = false;
   bool _disposed = false;
@@ -269,32 +273,43 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
     } catch (e) {
       debugPrint("AppsService: no saved state to show: $e");
     }
-    if (_initialized) {
+    final bool homeInUse = _initialized;
+    if (homeInUse) {
       // Let that screen appear before the box gets busy with the app list. The
       // limit is for a launcher started in the background, which draws nothing.
       await WidgetsBinding.instance.endOfFrame
           .timeout(const Duration(seconds: 1), onTimeout: () {});
     }
+    if (_disposed) return;
 
+    // Package changes are listened to from here on, but wait in the queue until
+    // the app list is there. Listening only afterwards missed whatever happened
+    // during the query, which may take a while in the background.
+    final Future<void> firstRefresh = _firstRefresh(homeInUse);
+    _appsChangedQueue = firstRefresh;
+    _appsChangedSubscription = _fLauncherChannel.addAppsChangedListener(
+        (event) => _enqueue(() => _handleAppsChanged(event)));
+    await firstRefresh;
+
+    _initialized = true;
+    notifyListeners();
+
+    _scheduleMissingAppsRetry(0);
+  }
+
+  Future<void> _firstRefresh(bool homeInUse) async {
     try {
-      await _refreshState(shouldNotifyListeners: false).timeout(_initTimeout);
+      await _refreshState(shouldNotifyListeners: false, background: homeInUse)
+          .timeout(homeInUse ? _backgroundRefreshTimeout : _initTimeout);
       if (_database.wasCreated) {
         await _initDefaultCategories().timeout(_initTimeout);
       } else {
         await _migrateFavoritesFirst().timeout(_initTimeout);
       }
     } catch (e, stackTrace) {
-      debugPrint("AppsService init failed or timed out: $e");
-      debugPrintStack(stackTrace: stackTrace);
+      _refreshPending = homeInUse;
+      debugPrint("AppsService init failed or timed out: $e\n$stackTrace");
     }
-
-    _appsChangedSubscription = _fLauncherChannel.addAppsChangedListener(
-        (event) => _enqueue(() => _handleAppsChanged(event)));
-
-    _initialized = true;
-    notifyListeners();
-
-    _scheduleMissingAppsRetry(0);
   }
 
   // What the database does not hold about the apps, so that the home screen can
@@ -477,8 +492,9 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _scheduleMissingAppsRetry(int attempt) {
-    if (_disposed || _missingPackageNames.isEmpty) return;
+    if (_disposed || (!_refreshPending && _missingPackageNames.isEmpty)) return;
     if (attempt >= _missingAppsRetryDelays.length) {
+      if (_refreshPending) return; // Nothing is known about the missing ones.
       _enqueue(_deleteUninstalledMissingApps);
       return;
     }
@@ -492,10 +508,14 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
   /// has (a disabled app is missing on every start), and a rebuild would undo a
   /// card move the user is in the middle of.
   Future<void> _retryMissingApps() async {
-    final appsFromSystem = await _fLauncherChannel.getApplications();
-    final bool found = appsFromSystem
-        .any((app) => _missingPackageNames.contains(app['packageName']));
-    if (found && !_disposed) await _refreshState(appsFromSystem: appsFromSystem);
+    final appsFromSystem =
+        await _fLauncherChannel.getApplications(background: true);
+    final bool found = _refreshPending ||
+        appsFromSystem
+            .any((app) => _missingPackageNames.contains(app['packageName']));
+    if (!found || _disposed) return;
+    await _refreshState(appsFromSystem: appsFromSystem);
+    _refreshPending = false;
   }
 
   /// Deletes the apps still missing after the retries that PackageManager
@@ -585,13 +605,15 @@ class AppsService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _refreshState({
     bool shouldNotifyListeners = true,
+    bool background = false,
     List<Map<dynamic, dynamic>>? appsFromSystem,
   }) async {
     // What the launcher knew before this query: telling a new app from a known
     // one that is in no section depends on it. Asking now also opens the
     // database while the platform is still collecting the app list.
     final Future<List<App>> knownAppsFuture = _database.getApplications();
-    appsFromSystem ??= await _fLauncherChannel.getApplications();
+    appsFromSystem ??=
+        await _fLauncherChannel.getApplications(background: background);
     Iterable<MapEntry<String, (Map, AppsCompanion)>> appEntries =
         appsFromSystem.map((appFromSystem) => new MapEntry(
             appFromSystem['packageName'],

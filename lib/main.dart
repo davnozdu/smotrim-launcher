@@ -46,9 +46,10 @@ Future<void> main() async {
   FocusManager.instance.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
   initializeDateFormatting();
 
-  final sharedPreferences = await SharedPreferences.getInstance();
   final fLauncherChannel = FLauncherChannel();
+  // Before the wait below, so that both get ready at the same time.
   final fLauncherDatabase = FLauncherDatabase(connect());
+  final sharedPreferences = await SharedPreferences.getInstance();
 
   runApp(MultiProvider(
       providers: [
@@ -70,7 +71,7 @@ Future<void> main() async {
         ChangeNotifierProvider(create: (_) => TvInputsService(fLauncherChannel)),
         ChangeNotifierProvider(create: (_) => NotificationsService(fLauncherChannel)),
         ChangeNotifierProvider(
-            create: (_) => UpdateService(sharedPreferences, fLauncherChannel)..maybeCheckForUpdate(),
+            create: (_) => UpdateService(sharedPreferences, fLauncherChannel),
             lazy: false),
         ChangeNotifierProvider(
             create: (_) => HotelModeService(sharedPreferences, fLauncherChannel),

@@ -54,9 +54,12 @@
         android:banner="@drawable/banner"
         android:icon="@mipmap/ic_launcher"
         android:label="Smotrim.CZ Launcher">
+        <!-- navigation: a Bluetooth remote that goes to sleep and reconnects is such
+             a change. Not listed here, it made Android close the launcher and start
+             it from scratch, typically just as the box was waking up. -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:configChanges="orientation|keyboardHidden|keyboard|navigation|touchscreen|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode|colorMode|mcc|mnc"
             android:exported="true"
             android:hardwareAccelerated="true"
             android:launchMode="singleTask"

@@ -55,6 +55,7 @@ jobs:
           flutter test
           test/database_test.dart
           test/custom_traversal_policy_test.dart
+          test/background_channel_test.dart
           test/network_events_test.dart
           test/providers/apps_service_package_events_test.dart
           test/providers/hotel_mode_lockout_test.dart

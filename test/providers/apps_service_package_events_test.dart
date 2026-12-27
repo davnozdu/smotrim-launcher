@@ -19,7 +19,7 @@ class _FakeChannel extends FLauncherChannel {
   _FakeChannel(this.installed);
 
   @override
-  Future<List<Map<dynamic, dynamic>>> getApplications() async {
+  Future<List<Map<dynamic, dynamic>>> getApplications({bool background = false}) async {
     appQueries++;
     return installed;
   }
@@ -49,7 +49,11 @@ class _SlowChannel extends _FakeChannel {
   _SlowChannel(this._answer) : super([]);
 
   @override
-  Future<List<Map<dynamic, dynamic>>> getApplications() => _answer;
+  Future<List<Map<dynamic, dynamic>>> getApplications({bool background = false}) {
+    appQueries++;
+    expect(background, isTrue, reason: 'the home screen is in use already');
+    return appQueries == 1 ? _answer : Future.value(installed);
+  }
 }
 
 const _retryDelay = Duration(milliseconds: 150);
@@ -239,6 +243,7 @@ void main() {
   group('the next start', () {
     /// Runs the service once, so that it saves its state, then starts it again
     /// with a platform that has not answered yet.
+    late _SlowChannel slowChannel;
     Future<(AppsService, Completer<List<Map<dynamic, dynamic>>>)> restart(
         List<Map<dynamic, dynamic>> installed) async {
       final first = await start(_FakeChannel(installed));
@@ -246,8 +251,33 @@ void main() {
       first.dispose();
 
       final answer = Completer<List<Map<dynamic, dynamic>>>();
-      return (await start(_SlowChannel(answer.future)), answer);
+      slowChannel = _SlowChannel(answer.future);
+      return (await start(slowChannel), answer);
     }
+
+    Future<void> afterFirstFrame() => Future<void>.delayed(const Duration(milliseconds: 1300));
+
+    test('an app installed during the query is not missed', () async {
+      await seed(['a']);
+      final (apps, answer) = await restart([_app('a')]);
+      await afterFirstFrame();
+      slowChannel.send({'action': 'PACKAGE_ADDED', 'activityInfo': _app('new')});
+      answer.complete([_app('a')]);
+      await settle();
+      expect(shown(apps), ['a', 'new']);
+    });
+
+    test('a failed query keeps the screen and is repeated', () async {
+      await seed(['a']);
+      final (apps, answer) = await restart([_app('a')]);
+      await afterFirstFrame();
+      slowChannel.installed = [_app('a'), _app('new')];
+      answer.completeError(TimeoutException('box is busy'));
+      await settle();
+      expect(shown(apps), ['a']);
+      await Future<void>.delayed(_retryDelay);
+      expect(shown(apps), ['a', 'new']);
+    });
 
     test('shows the sections before the app list has arrived', () async {
       await seed(['a', 'b']);

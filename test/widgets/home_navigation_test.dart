@@ -30,13 +30,14 @@ class _FakeChannel extends FLauncherChannel {
   final List<String> launched = [];
 
   @override
-  Future<List<Map<dynamic, dynamic>>> getApplications() => Completer<List<Map<dynamic, dynamic>>>().future;
+  Future<List<Map<dynamic, dynamic>>> getApplications({bool background = false}) => Completer<List<Map<dynamic, dynamic>>>().future;
   @override
   Future<Uint8List> getApplicationIcon(String packageName) async => Uint8List(0);
   @override
   Future<Uint8List> getApplicationBanner(String packageName) async => Uint8List(0);
+  bool isHomeApp = true;
   @override
-  Future<bool> isDefaultLauncher() async => true;
+  Future<bool> isDefaultLauncher() async => isHomeApp;
   @override
   Future<bool> isAppInstalled(String packageName) async => false;
   @override
@@ -98,7 +99,9 @@ void main() {
   late List<String> platformCalls;
 
   Future<void> pumpHome(WidgetTester tester, List<LauncherSection> sections,
-      {Map<String, Object> settingsValues = const {}, Map<String, Object>? network}) async {
+      {Map<String, Object> settingsValues = const {},
+      Map<String, Object>? network,
+      bool closable = false}) async {
     platformCalls = [];
     for (final name in ['method', 'method_bg']) {
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -127,7 +130,7 @@ void main() {
 
     channel = _FakeChannel();
     apps = _FakeAppsService(channel, sections);
-    launcherState = LauncherState();
+    launcherState = LauncherState(closable: closable);
     final settings = SettingsService(prefs);
 
     await tester.pumpWidget(MultiProvider(
@@ -299,6 +302,30 @@ void main() {
       }
       expect(frames, lessThanOrEqualTo(2));
     }
+    await close(tester);
+  });
+
+  testWidgets('Back closes the launcher only if it is not the home app', (tester) async {
+    await pumpHome(tester, [_section(1, CategoryType.row, 4)], closable: true);
+    final List<String> systemCalls = [];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      systemCalls.add(call.method);
+      return null;
+    });
+    Future<void> back() async {
+      launcherState.handleBackNavigation(tester.element(find.byType(FLauncher)));
+      await tester.pump();
+    }
+
+    // The platform has not been asked before, as right after the start.
+    expect(launcherState.isDefaultLauncher, isFalse);
+    await back();
+    expect(systemCalls, isNot(contains('SystemNavigator.pop')));
+
+    channel.isHomeApp = false;
+    await back(); // Finds out that it no longer is.
+    await back();
+    expect(systemCalls, contains('SystemNavigator.pop'));
     await close(tester);
   });
 
